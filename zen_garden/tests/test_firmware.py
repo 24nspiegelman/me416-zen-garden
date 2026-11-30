@@ -1,0 +1,340 @@
+"""The real firmware core (firmware/zen_arm/zen_core.cpp), built for the PC and driven
+through a pipe by the GUI's own Transport, then by the full GUI.
+
+Skipped if the `ziglang` C++ compiler isn't installed (pip install ziglang).
+"""
+import math
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from config import Settings, deg_to_rad, rad_to_deg
+from kinematics import fk
+from paths import PATTERNS, Workspace, move_to, plan_path
+from transport import Channel, LinkError, LinkState, Transport
+
+ROOT = Path(__file__).resolve().parents[1]
+FW = ROOT / "firmware"
+EXE = ROOT / "build" / "fw_host.exe"
+SOURCES = [FW / "zen_arm" / "zen_core.cpp", FW / "host" / "host_main.cpp"]
+HEADERS = [FW / "zen_arm" / "zen_core.h", FW / "zen_arm" / "config.h"]
+
+STEPS_PER_DEG = 200 * 16 * 1.0 / 360.0           # from config.h placeholders
+STEP_DEG = 1.0 / STEPS_PER_DEG                    # θ1 resolution: 0.1125°
+
+
+@pytest.fixture(scope="session")
+def fw_exe():
+    try:
+        import ziglang  # noqa: F401
+    except ImportError:
+        pytest.skip("needs the ziglang compiler: pip install ziglang")
+    newest = max(p.stat().st_mtime for p in SOURCES + HEADERS)
+    if not EXE.exists() or EXE.stat().st_mtime < newest:
+        EXE.parent.mkdir(exist_ok=True)
+        r = subprocess.run([sys.executable, "-m", "ziglang", "c++", "-std=c++17", "-O2", "-Wall", "-Wextra",
+                            f"-I{FW / 'zen_arm'}", *map(str, SOURCES), "-o", str(EXE)],
+                           capture_output=True, text=True, timeout=600)
+        assert r.returncode == 0, r.stderr
+        assert "warning" not in r.stderr.lower(), r.stderr
+    return EXE
+
+
+class ProcessChannel(Channel):
+    """Line channel to the firmware process over its stdin/stdout."""
+
+    def __init__(self, exe, args=()):
+        self.cmd = [str(exe), *args]
+        self.proc = None
+        self.lines: "queue.Queue[str]" = queue.Queue()
+
+    def open(self):
+        self.proc = subprocess.Popen(self.cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     text=True, bufsize=1)
+
+        def pump(out, q):
+            for line in out:
+                q.put(line.rstrip("\r\n"))
+            q.put(None)                          # EOF: the "cable" is gone
+        threading.Thread(target=pump, args=(self.proc.stdout, self.lines), daemon=True).start()
+
+    def close(self):
+        if self.proc:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+            self.proc = None
+
+    def write_line(self, line):
+        try:
+            self.proc.stdin.write(line + "\n")
+            self.proc.stdin.flush()
+        except (OSError, AttributeError, ValueError) as e:
+            raise LinkError(f"write failed: {e}") from e
+
+    def read_line(self, timeout):
+        try:
+            line = self.lines.get(timeout=timeout)
+        except queue.Empty:
+            return None
+        if line is None:
+            raise LinkError("firmware process exited")
+        return line
+
+
+def fw_transport(exe, settings, *args):
+    return Transport(ProcessChannel(exe, args), settings)
+
+
+def wait_for(cond, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+FAST = Settings(sim_time_scale=1.0, ack_timeout_s=1.0)
+
+
+@pytest.fixture
+def fw(fw_exe):
+    t = fw_transport(fw_exe, FAST, "--scale", "20")
+    t.connect()
+    assert wait_for(lambda: t.snapshot().state is LinkState.CONNECTED and t.snapshot().joints)
+    yield t
+    t.disconnect()
+
+
+def joints_deg(t):
+    q = t.snapshot().joints
+    return rad_to_deg(q[0]), rad_to_deg(q[1])
+
+
+# ---- protocol, through the real Transport ------------------------------------
+
+def test_handshake_reports_queue_and_home_pose(fw):
+    snap = fw.snapshot()
+    assert snap.queue_size == 16 and snap.homed
+    assert joints_deg(fw) == pytest.approx((0.0, 90.0), abs=1e-3)
+
+
+def test_moves_run_to_completion_with_flow_control(fw):
+    moves = move_to(fw.snapshot().joints, (deg_to_rad(123), deg_to_rad(40)), FAST)
+    assert len(moves) > 16
+    fw.enqueue(moves)
+    peak = 0
+
+    def done():
+        nonlocal peak
+        s = fw.snapshot()
+        peak = max(peak, s.in_flight)
+        return s.job_done == len(moves)
+    assert wait_for(done, 20)
+    assert peak <= 16
+    assert wait_for(lambda: abs(joints_deg(fw)[0] - 123) <= STEP_DEG and abs(joints_deg(fw)[1] - 40) < 1e-3)
+
+
+def test_single_fast_move_lands_exactly_even_with_a_slow_loop(fw_exe):
+    """No ramp, a big fast move, and a main loop that only ticks at 50 Hz (as if serial
+    output blocked): the last tick before the end is up to 1.8° short, so the exact final
+    target must still be applied when the segment ends."""
+    t = fw_transport(fw_exe, FAST, "--scale", "1", "--tick-us", "20000")
+    t.connect()
+    try:
+        assert wait_for(lambda: t.snapshot().joints is not None)
+        t.enqueue([((deg_to_rad(60.0), deg_to_rad(90.0)), deg_to_rad(90.0))])
+        assert wait_for(lambda: t.snapshot().job_done == 1, 5)
+        time.sleep(0.2)
+        assert abs(joints_deg(t)[0] - 60.0) <= STEP_DEG / 2 + 1e-9
+    finally:
+        t.disconnect()
+
+
+def test_estop_halts_and_latches(fw):
+    fw.enqueue(move_to(fw.snapshot().joints, (deg_to_rad(-300), deg_to_rad(-100)), FAST))
+    time.sleep(0.15)
+    fw.estop()
+    time.sleep(0.2)
+    q1 = joints_deg(fw)
+    time.sleep(0.3)
+    assert joints_deg(fw) == pytest.approx(q1, abs=1e-6)       # really stopped
+    with pytest.raises(LinkError):
+        fw.enqueue([((0.0, 1.0), 0.5)])
+    fw.reset_estop()
+    fw.enqueue([((0.0, deg_to_rad(90)), deg_to_rad(60))])
+    assert wait_for(lambda: fw.snapshot().job_done == 1, 10)
+
+
+def test_theta2_limit_refusal_faults_the_gui_link(fw):
+    fw.enqueue([((0.0, deg_to_rad(170)), deg_to_rad(30))])
+    assert wait_for(lambda: fw.snapshot().state is LinkState.FAULT)
+    assert "refused move" in fw.snapshot().fault and "limit" in fw.snapshot().fault
+
+
+def test_theta1_is_cumulative_and_never_wraps(fw):
+    target = 3 * 360 + 45.0                                     # three and a bit turns
+    fw.enqueue(move_to(fw.snapshot().joints, (deg_to_rad(target), deg_to_rad(90)), FAST))
+    assert wait_for(lambda: not fw.busy(), 30)
+    assert wait_for(lambda: abs(joints_deg(fw)[0] - target) <= STEP_DEG)
+
+
+def test_pause_and_resume(fw_exe):
+    t = fw_transport(fw_exe, FAST, "--scale", "1")
+    t.connect()
+    try:
+        assert wait_for(lambda: t.snapshot().joints is not None)
+        moves = move_to(t.snapshot().joints, (deg_to_rad(90), deg_to_rad(30)), FAST)
+        t.enqueue(moves)
+        time.sleep(0.3)
+        t.pause()
+        assert wait_for(lambda: t.snapshot().in_flight == 0, 5)
+        done = t.snapshot().job_done
+        time.sleep(0.4)
+        assert t.snapshot().job_done == done < len(moves)
+        t.resume()
+        assert wait_for(lambda: t.snapshot().job_done == len(moves), 15)
+    finally:
+        t.disconnect()
+
+
+def test_unplugged_firmware_faults(fw):
+    fw.ch.proc.kill()
+    assert wait_for(lambda: fw.snapshot().state is LinkState.FAULT, 5)
+
+
+# ---- homing ------------------------------------------------------------------
+
+def test_home_without_switch_takes_the_nearest_turn(fw):
+    # wind θ1 up to 725°: homing must turn 5° back, not unwind two whole turns
+    fw.enqueue(move_to(fw.snapshot().joints, (deg_to_rad(725), deg_to_rad(40)), FAST))
+    assert wait_for(lambda: not fw.busy(), 30)
+    t_start = time.monotonic()
+    fw.home()
+    assert wait_for(lambda: any(e.text == "HOMED" for e in list(fw.events.queue)), 10)
+    assert time.monotonic() - t_start < 1.5                     # 5° + θ2 at 30°/s, 20x: quick
+    assert wait_for(lambda: joints_deg(fw) == pytest.approx((0.0, 90.0), abs=1e-3))
+
+
+def test_home_with_switch_finds_it_and_refuses_moves_until_homed(fw_exe):
+    s = Settings(has_homing=True, ack_timeout_s=1.0)
+    t = fw_transport(fw_exe, s, "--scale", "20", "--switch-at", "37", "--start-t1", "0")
+    t.connect()
+    try:
+        assert wait_for(lambda: t.snapshot().state is LinkState.CONNECTED and t.snapshot().joints)
+        assert not t.snapshot().homed
+        t.enqueue([((0.0, deg_to_rad(80)), deg_to_rad(30))])
+        assert wait_for(lambda: t.snapshot().state is LinkState.FAULT)
+        assert "not_homed" in t.snapshot().fault
+        t.clear_fault()
+        t.home()
+        assert wait_for(lambda: t.snapshot().homed, 20)
+        # the switch sits at physical 37°, which the firmware calls θ1 = 0 (HOME_SWITCH_THETA1_DEG),
+        # then it moves to home θ1 = 0: so the arm should be back at physical 37°.
+        assert wait_for(lambda: joints_deg(t) == pytest.approx((0.0, 90.0), abs=STEP_DEG))
+    finally:
+        t.disconnect()
+
+
+def test_home_switch_far_away_is_still_found(fw_exe):
+    s = Settings(has_homing=True, ack_timeout_s=1.0)
+    # the switch is 355° ahead in the search direction: still inside the 400° search
+    t = fw_transport(fw_exe, s, "--scale", "40", "--switch-at", "-5", "--start-t1", "0")
+    t.connect()
+    try:
+        assert wait_for(lambda: t.snapshot().state is LinkState.CONNECTED)
+        t.home()
+        assert wait_for(lambda: t.snapshot().homed, 30)
+    finally:
+        t.disconnect()
+
+
+def test_dead_home_switch_gives_up_with_error(fw_exe):
+    s = Settings(has_homing=True, ack_timeout_s=1.0)
+    t = fw_transport(fw_exe, s, "--scale", "40", "--dead-switch", "1")
+    t.connect()
+    try:
+        assert wait_for(lambda: t.snapshot().state is LinkState.CONNECTED)
+        t.home()
+        assert wait_for(lambda: any("ERR HOME no_switch" in e.text for e in list(t.events.queue)), 30)
+        assert not t.snapshot().homed
+        # and it stopped searching: θ1 is no longer moving
+        a = joints_deg(t)[0]
+        time.sleep(0.3)
+        assert joints_deg(t)[0] == pytest.approx(a, abs=1e-6)
+        assert a == pytest.approx(400.0, abs=1.0)              # searched the full HOME_SEARCH_MAX_DEG
+    finally:
+        t.disconnect()
+
+
+# ---- every pattern, end to end, on the real firmware logic -----------------
+
+@pytest.mark.parametrize("name", list(PATTERNS))
+def test_every_pattern_runs_on_the_firmware(fw_exe, name):
+    s = Settings(ack_timeout_s=1.0)
+    t = fw_transport(fw_exe, s, "--scale", "40")
+    t.connect()
+    try:
+        assert wait_for(lambda: t.snapshot().joints is not None)
+        ws = Workspace.from_settings(s)
+        spec = PATTERNS[name]
+        plan = plan_path(spec.generate(ws), t.snapshot().joints, s, clip=spec.clip_by_default)
+        assert plan.ok
+        t.enqueue(plan.moves)
+        assert wait_for(lambda: t.snapshot().job_done == len(plan.moves), 60), \
+            (t.snapshot().job_done, len(plan.moves), t.snapshot().fault)
+        g = s.geometry()
+        # θ1 lands within one motor step; at the rim that is ~0.6 mm of ball travel
+        assert wait_for(lambda: math.dist(fk(t.snapshot().joints, g), plan.points[-1]) < 1.0)
+    finally:
+        t.disconnect()
+
+
+# ---- the full GUI against the firmware ----------------------------------------
+
+def test_gui_drives_the_firmware(fw_exe):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from gui.main_window import MainWindow
+    app = QApplication.instance() or QApplication([])
+    s = Settings(ack_timeout_s=1.0)
+    w = MainWindow(s)
+    w.show()
+    w.transport = fw_transport(fw_exe, s, "--scale", "40")
+    w.transport.connect()
+
+    def spin(cond, timeout=30):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            app.processEvents()
+            if cond():
+                return True
+            time.sleep(0.005)
+        return False
+    try:
+        assert spin(lambda: w.transport.snapshot().joints is not None)
+        w.tabs.setCurrentWidget(w.patterns)
+        w.patterns.select("Rose")
+        spin(lambda: False, 0.3)
+        assert w.refresh_preview().ok
+        w.run_current()
+        assert spin(lambda: w.transport.snapshot().job_total > 0 and not w.transport.busy(), 60)
+        spin(lambda: False, 0.2)
+        assert "Finished" in w.patterns.info.text()
+        assert w.table.trail_point_count() > 100
+        w.estop()                                              # space-bar path
+        assert spin(lambda: w.banner.isVisible(), 3)
+    finally:
+        w.close()

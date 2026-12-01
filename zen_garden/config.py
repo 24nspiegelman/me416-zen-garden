@@ -34,8 +34,8 @@ class Settings:
     """User-facing settings. Lengths in mm, angles in degrees, time in seconds."""
 
     # Arm (placeholders)
-    l1_mm: float = 150.0
-    l2_mm: float = 150.0
+    l1_mm: float = 152.4                  # measured: 2-stepper CAD, shoulder to elbow (6 in)
+    l2_mm: float = 152.4                  # measured: elbow to the magnet notch (6 in)
     theta1_min_deg: float = -180.0
     theta1_max_deg: float = 180.0
     theta1_continuous: bool = True        # θ1 spins freely (confirmed): theta1_min/max are ignored

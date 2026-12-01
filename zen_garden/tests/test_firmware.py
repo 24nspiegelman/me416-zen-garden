@@ -26,7 +26,8 @@ SOURCES = [FW / "zen_arm" / "zen_core.cpp", FW / "host" / "host_main.cpp"]
 HEADERS = [FW / "zen_arm" / "zen_core.h", FW / "zen_arm" / "config.h"]
 
 STEPS_PER_DEG = 200 * 16 * 1.0 / 360.0           # from config.h placeholders
-STEP_DEG = 1.0 / STEPS_PER_DEG                    # θ1 resolution: 0.1125°
+STEP_DEG = 1.0 / STEPS_PER_DEG                    # one motor step: 0.1125°
+T2_TOL = 2 * STEP_DEG                             # θ2 = B − A: two motors' rounding
 
 
 @pytest.fixture(scope="session")
@@ -144,7 +145,7 @@ def test_moves_run_to_completion_with_flow_control(fw):
         return s.job_done == len(moves)
     assert wait_for(done, 20)
     assert peak <= 16
-    assert wait_for(lambda: abs(joints_deg(fw)[0] - 123) <= STEP_DEG and abs(joints_deg(fw)[1] - 40) < 1e-3)
+    assert wait_for(lambda: abs(joints_deg(fw)[0] - 123) <= STEP_DEG and abs(joints_deg(fw)[1] - 40) <= T2_TOL)
 
 
 def test_single_fast_move_lands_exactly_even_with_a_slow_loop(fw_exe):
@@ -159,6 +160,56 @@ def test_single_fast_move_lands_exactly_even_with_a_slow_loop(fw_exe):
         assert wait_for(lambda: t.snapshot().job_done == 1, 5)
         time.sleep(0.2)
         assert abs(joints_deg(t)[0] - 60.0) <= STEP_DEG / 2 + 1e-9
+    finally:
+        t.disconnect()
+
+
+def motors(t):
+    """Raw step counts from the MOTORS? diagnostic."""
+    t.ch.write_line("MOTORS?")
+    assert wait_for(lambda: any(e.text.startswith("# MOTORS") for e in list(t.events.queue)), 3)
+    line = [e.text for e in list(t.events.queue) if e.text.startswith("# MOTORS")][-1]
+    with t.events.mutex:
+        t.events.queue.clear()
+    _, _, _, a, _, b = line.split()
+    return int(a), int(b)
+
+
+def test_belt_coupling_motor_b_follows_link_2_absolute_angle(fw):
+    """2-stepper arm: motor B sets link 2's absolute angle (θ1 + θ2), through 1:1 belts."""
+    assert motors(fw) == (0, round(90 * STEPS_PER_DEG))          # θ1 0, θ2 90 at power-up
+    # turn only the shoulder: both motors must turn, the elbow angle must not change
+    fw.enqueue([((deg_to_rad(90), deg_to_rad(90)), deg_to_rad(90))])
+    assert wait_for(lambda: not fw.busy(), 10)
+    assert wait_for(lambda: motors(fw) == (round(90 * STEPS_PER_DEG), round(180 * STEPS_PER_DEG)))
+    assert joints_deg(fw) == pytest.approx((90.0, 90.0), abs=1e-3)
+    # bend only the elbow: only motor B turns
+    fw.enqueue([((deg_to_rad(90), deg_to_rad(-30)), deg_to_rad(90))])
+    assert wait_for(lambda: not fw.busy(), 10)
+    assert wait_for(lambda: motors(fw) == (round(90 * STEPS_PER_DEG), round(60 * STEPS_PER_DEG)))
+    assert joints_deg(fw) == pytest.approx((90.0, -30.0), abs=T2_TOL)   # 60° of B = 533.33 steps
+
+
+def test_motor_b_step_rate_stretches_the_segment(fw_exe):
+    """From (0°, −60°) to (120°, +60°) at 3000°/s joint speed. Motor A turns 120°
+    (1067 steps) and alone would need 0.071 s at MAX_STEP_RATE. Motor B turns
+    Δθ1 + Δθ2 = 240° (2133 steps) and needs 0.142 s. A firmware that only checked
+    motor A would ask B for 30 000 steps/s and lose steps on real hardware."""
+    t = fw_transport(fw_exe, FAST, "--scale", "1")
+    t.connect()
+    try:
+        assert wait_for(lambda: t.snapshot().joints is not None)
+        t.enqueue([((0.0, deg_to_rad(-60)), deg_to_rad(120))])
+        assert wait_for(lambda: not t.busy(), 10)
+        with t.events.mutex:
+            t.events.queue.clear()
+        t.enqueue([((deg_to_rad(120), deg_to_rad(60)), deg_to_rad(3000))], new_job=False)
+        assert wait_for(lambda: any(e.text.startswith("DONE") for e in list(t.events.queue)), 5)
+        ev = list(t.events.queue)
+        t_ok = next(e.t for e in ev if e.text.startswith("OK "))
+        t_done = next(e.t for e in ev if e.text.startswith("DONE"))
+        assert t_done - t_ok >= 0.12, t_done - t_ok        # motor-A-only limit would give ~0.07 s
+        assert wait_for(lambda: motors(t) == (round(120 * STEPS_PER_DEG), round(180 * STEPS_PER_DEG)), 3)
     finally:
         t.disconnect()
 

@@ -78,7 +78,7 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 ## Bringing up the real arm
 
-1. Flash the firmware in **`firmware/`** (ESP32-S3, θ1 stepper with continuous rotation, θ2 servo),
+1. Flash the firmware in **`firmware/`** (ESP32-S3, two steppers on 1:1 belts, θ1 continuous),
    after filling in `firmware/zen_arm/config.h`. See `firmware/README.md` for wiring, flashing and a
    Serial Monitor check. It implements `protocol.md`; if you write your own firmware instead, the
    simulated firmware `FakeArm` in `transport.py` (~150 lines) is a reference. Checklist:
@@ -114,14 +114,15 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 | Item | Value |
 |---|---|
-| L1, L2 | 150 mm, 150 mm |
+| Design | **"2 stepper" arm (confirmed)**: both NEMA 17s on the base plate, 1:1 GT2 belts; motor B sets link 2's absolute angle (θ2 = B − A, handled in firmware) |
+| L1, L2 | **152.4 mm, 152.4 mm (measured from CAD)**: shoulder → elbow → magnet notch |
 | Table | circle, 600 mm, base at center, 10 mm edge margin |
 | θ1 | **continuous rotation (confirmed)**; θ1 min/max ignored |
-| θ2 limits | −150° to 150° (gives a dead zone of ~78 mm radius around the base) |
+| θ2 limits | −150° to 150° placeholder: measure how far the elbow folds before link 2 hits the shoulder pulleys (dead zone ~79 mm radius) |
 | Max joint speed / accel | 90 °/s, 360 °/s² |
 | Max ball speed in sand | 120 mm/s |
 | Controller / link | ESP32-S3, USB serial 115200 |
-| Actuators | **θ1 stepper on STEP/DIR, θ2 hobby servo (confirmed)**; steps/rev, microstepping, gearing and servo range are placeholders in `firmware/zen_arm/config.h` |
+| Actuators | **two steppers on STEP/DIR drivers (confirmed)**; steps/rev, microstepping, belt ratios, pins and directions are placeholders in `firmware/zen_arm/config.h` |
 | Homing | none (power-up pose = home: θ1 0°, θ2 90°) |
 | Ball under the magnet | no lag or offset modelled |
 
@@ -146,7 +147,7 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 ## Testing
 
-`pytest` runs 183 tests in 1–3 minutes (the GUI tests run the simulated arm in real time), all
+`pytest` runs 185 tests in 1–3 minutes (the GUI tests run the simulated arm in real time), all
 without hardware. `pytest tests/test_kinematics.py tests/test_patterns.py` is the quick subset (~5 s).
 
 | File | Covers |
@@ -156,7 +157,7 @@ without hardware. `pytest tests/test_kinematics.py tests/test_patterns.py` is th
 | `test_patterns.py` | every pattern reachable with even spacing; clipping; θ1 turns; ball speed cap; CSV/SVG import |
 | `test_transport.py` | flow control, E-STOP latch, pause, ack and link timeouts, homing |
 | `test_serial.py` | the real serial byte path over a fake port: split lines, boot noise, unplug, wrong baud |
-| `test_firmware.py` | **the real firmware core** (`zen_core.cpp`, built for the PC) driven through a pipe by the transport and the GUI: protocol, STOP latch, cumulative θ1, homing with and without a switch, every pattern (needs `pip install ziglang`) |
+| `test_firmware.py` | **the real firmware core** (`zen_core.cpp`, built for the PC) driven through a pipe by the transport and the GUI: protocol, the belt coupling, motor step-rate limits, STOP latch, cumulative θ1, homing with and without a switch, every pattern (needs `pip install ziglang`) |
 | `test_responsive.py` | every level maps to a drawing that can run; calm is smooth, busy is angular |
 | `test_gui_*.py` | the real window, offscreen: every pattern, freehand and import previewed and run end to end; manual control; settings; responsive auto mode; homing gate |
 
@@ -174,5 +175,5 @@ Demos (each saves PNGs to `demos\`): `stage1_kinematics.py`, `stage3_manual.py`,
   `SimTransport`, and `FakeArm` (the reference firmware).
 * `config.py`: settings, JSON load/save, unit conversion. `config.json`: your values.
 * `protocol.md`: the wire protocol.
-* `firmware/`: the ESP32-S3 firmware (`zen_arm/`) and its README.
+* `firmware/`: the ESP32-S3 firmware for the 2-stepper arm (`zen_arm/`) and its README.
 * `gui/`: `main_window.py` plus one file per panel. `run.py`: entry point.

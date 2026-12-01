@@ -72,12 +72,12 @@ def test_geometry_change_needs_disconnect(app, tmp_path):
         w.settings_panel.widgets["l1_mm"].setValue(180)
         w.settings_panel.apply_btn.click()
         assert "disconnect first" in w.settings_panel.msg.text() and "l1_mm" in w.settings_panel.msg.text()
-        assert w.s.l1_mm == 150 and not cfg.exists()
+        assert w.s.l1_mm == FAST.l1_mm and not cfg.exists()
         w.disconnect_arm()
         w.settings_panel.widgets["l1_mm"].setValue(180)
         w.settings_panel.apply_btn.click()
         assert w.s.l1_mm == 180
-        assert w.table.g.r_max == pytest.approx(330)          # table view rebuilt
+        assert w.table.g.r_max == pytest.approx(180 + FAST.l2_mm)   # table view rebuilt
         assert json.loads(cfg.read_text())["l1_mm"] == 180
     finally:
         w.close()

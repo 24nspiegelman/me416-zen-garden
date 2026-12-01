@@ -30,6 +30,7 @@ from gui.settings_panel import LIVE_FIELDS, SettingsPanel, changed_fields
 from importers import ImportFailed
 from paths import Workspace
 from gui.table_view import TableView
+from gui.view3d import MachineView
 
 EVENTS_PER_TICK = 3000
 
@@ -148,6 +149,7 @@ class MainWindow(QMainWindow):
         self.table.left.connect(lambda: self.hover_lbl.setText(""))
         self.table.clicked.connect(self._on_table_click)
         clear.clicked.connect(self.table.clear_trail)
+        clear.clicked.connect(lambda: self.view3d.clear_trail())
 
         self.manual = ManualPanel(self.s)
         self.manual.jog_joint.connect(self.jog_joint)
@@ -181,7 +183,11 @@ class MainWindow(QMainWindow):
         rl.addWidget(self._build_job_box())
 
         mid = QSplitter(Qt.Horizontal)
-        mid.addWidget(self.table)
+        self.view3d = MachineView(self.s)
+        self.view_tabs = QTabWidget()
+        self.view_tabs.addTab(self.table, "Table")
+        self.view_tabs.addTab(self.view3d, "3D machine")
+        mid.addWidget(self.view_tabs)
         mid.addWidget(right)
         mid.setStretchFactor(0, 3)
         mid.setStretchFactor(1, 1)
@@ -385,6 +391,7 @@ class MainWindow(QMainWindow):
             return False
         self.s = new
         self.table.apply_settings(new)
+        self.view3d.apply_settings(new)
         self.manual.apply_settings(new)
         ws = Workspace.from_settings(new)
         self.patterns.ws = ws
@@ -620,6 +627,7 @@ class MainWindow(QMainWindow):
             e = t.events.get_nowait()
             if e.kind == "telemetry":
                 self.table.set_joints(e.joints)
+                self.view3d.set_joints(e.joints)
             self.log.add(e)
 
     def _pump(self) -> None:

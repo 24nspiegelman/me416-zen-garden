@@ -41,6 +41,16 @@ red = fault), **Home**, **Clear trail** (on screen only), and the homing status.
 the base is the dead zone the ball can't reach). The arm is drawn live from telemetry, and the ball's
 trail is drawn as a groove. Hover to see coordinates and whether the ball can reach that spot.
 
+**3D machine tab** (next to Table, above the table view): the whole machine in 3D, moving live from
+telemetry, sim or real arm. Shown: housing, acrylic tray, sand with the ball's groove, stepper and bracket,
+link 1 with the MG90S, link 2 and the magnet, and the electronics in the base.
+* Left-drag orbits, right-drag pans, wheel zooms, double-click resets. Preset views: 3/4, Top, Side, From below.
+* Untick **Housing**, **Sand & tray** or **Electronics** to see the mechanism.
+* It's a simplified model (boxes and cylinders) placed and sized from the MG90S CAD export, and it follows
+  the link lengths, table size and ball size in Settings.
+* Drawn in software (no OpenGL needed). While things move it skips antialiasing to keep up, then draws one
+  smooth frame once still.
+
 **Manual tab**
 * Joint jog: ± buttons step by the chosen angle (hold to repeat). Or drag a slider, or type a target and press Enter.
 * Cartesian jog: type x/y and press Go, click on the table, or use the arrow keys (Shift = 5× step).
@@ -147,7 +157,7 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 ## Testing
 
-`pytest` runs 197 tests in 1–3 minutes (the GUI tests run the simulated arm in real time), all
+`pytest` runs 215 tests in 1–3 minutes (the GUI tests run the simulated arm in real time), all
 without hardware. `pytest tests/test_kinematics.py tests/test_patterns.py` is the quick subset (~5 s).
 
 | File | Covers |
@@ -159,6 +169,7 @@ without hardware. `pytest tests/test_kinematics.py tests/test_patterns.py` is th
 | `test_serial.py` | the real serial byte path over a fake port: split lines, boot noise, unplug, wrong baud |
 | `test_firmware.py` | **the real firmware core** (`zen_core.cpp`, built for the PC) driven through a pipe by the transport and the GUI: both elbow drives (servo and belt-coupled stepper), protocol, step-rate limits, STOP latch, cumulative θ1, homing with and without a switch, every pattern (needs `pip install ziglang`) |
 | `test_responsive.py` | every level maps to a drawing that can run; calm is smooth, busy is angular |
+| `test_view3d.py` | 3D view: faces point outward, the model follows the kinematics, depth ordering checked by pixel (floor hides the electronics from below; ball stays on top of the groove), live motion in the GUI |
 | `test_gui_*.py` | the real window, offscreen: every pattern, freehand and import previewed and run end to end; manual control; settings; responsive auto mode; homing gate |
 
 Demos (each saves PNGs to `demos\`): `stage1_kinematics.py`, `stage3_manual.py`,
@@ -176,4 +187,4 @@ Demos (each saves PNGs to `demos\`): `stage1_kinematics.py`, `stage3_manual.py`,
 * `config.py`: settings, JSON load/save, unit conversion. `config.json`: your values.
 * `protocol.md`: the wire protocol.
 * `firmware/`: the ESP32 firmware (`zen_arm/`, MG90S design by default, 2-stepper as an option) and its README.
-* `gui/`: `main_window.py` plus one file per panel. `run.py`: entry point.
+* `gui/`: `main_window.py` plus one file per panel; `view3d.py`, `scene3d.py`, `mesh3d.py` for the 3D view. `run.py`: entry point.

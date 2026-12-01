@@ -206,3 +206,34 @@ def test_continuous_theta1_never_unwinds_between_patterns():
     assert abs(first_drawn[0] - after[0]) < math.pi      # starts on the nearest turn, no unwinding
     travel_t1 = [q[0] for q, _ in rings.moves[:len(rings.travel)]]
     assert max(abs(t - after[0]) for t in travel_t1) < math.pi
+
+
+# ---- the MG90S arm: 70 mm links, one-sided elbow, tiny dead zone ---------------
+
+MG90S = Settings(l1_mm=70.0, l2_mm=70.0, theta2_min_deg=0.0, theta2_max_deg=175.0,
+                 table_size_mm=296.0, table_margin_mm=5.0, ball_diameter_mm=10.0)
+
+
+@pytest.mark.parametrize("name", list(PATTERNS))
+def test_every_pattern_plans_on_the_mg90s_arm(name):
+    s = MG90S
+    ws = Workspace.from_settings(s)
+    spec = PATTERNS[name]
+    plan = plan_path(spec.generate(ws), s.home_joints(), s, clip=spec.clip_by_default)
+    assert plan.ok, plan.problems
+    g, t = s.geometry(), s.table()
+    prev = s.home_joints()
+    for q, _ in plan.moves:
+        assert t.contains(*fk(q, g)) and g.within_limits(q)
+        assert max(abs(q[0] - prev[0]), abs(q[1] - prev[1])) <= s.max_joint_step() + 1e-9
+        prev = q
+
+
+def test_curve_through_the_centre_is_subdivided_not_refused():
+    """Near the 6 mm dead zone, 2 mm of ball travel can turn θ1 by ~16°: smooth motion
+    that coarse sampling would mistake for a jump. The planner subdivides it."""
+    s = MG90S
+    line = [(-100.0, 3.0), (100.0, 3.0)]               # passes 3 mm from the base
+    plan = plan_path(line, s.home_joints(), s, clip=True)
+    assert plan.ok, plan.problems
+    assert len(plan.points) > 200 / s.path_spacing_mm  # extra points were inserted

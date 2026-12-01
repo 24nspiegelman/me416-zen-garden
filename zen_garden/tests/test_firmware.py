@@ -108,6 +108,11 @@ def wait_for(cond, timeout=10.0):
 
 
 FAST = Settings(sim_time_scale=1.0, ack_timeout_s=1.0)
+# The default firmware build is the MG90S design: elbow servo, θ2 0..175°, 70 mm links.
+MG90S = Settings(l1_mm=70.0, l2_mm=70.0, theta2_min_deg=0.0, theta2_max_deg=175.0,
+                 table_size_mm=296.0, table_margin_mm=5.0, ball_diameter_mm=10.0, ack_timeout_s=1.0)
+# The same core run as the 2-stepper belt design.
+COUPLED = ("--elbow", "coupled", "--t2-min", "-150", "--t2-max", "150")
 
 
 @pytest.fixture
@@ -165,18 +170,73 @@ def test_single_fast_move_lands_exactly_even_with_a_slow_loop(fw_exe):
 
 
 def motors(t):
-    """Raw step counts from the MOTORS? diagnostic."""
+    """MOTORS? diagnostic: (motor A steps, motor B steps) or (motor A steps, servo degrees)."""
     t.ch.write_line("MOTORS?")
     assert wait_for(lambda: any(e.text.startswith("# MOTORS") for e in list(t.events.queue)), 3)
     line = [e.text for e in list(t.events.queue) if e.text.startswith("# MOTORS")][-1]
     with t.events.mutex:
         t.events.queue.clear()
-    _, _, _, a, _, b = line.split()
-    return int(a), int(b)
+    _, _, _, a, kind, b = line.split()
+    return (int(a), float(b)) if kind == "SERVO" else (int(a), int(b))
 
 
-def test_belt_coupling_motor_b_follows_link_2_absolute_angle(fw):
+@pytest.fixture
+def fw_coupled(fw_exe):
+    t = fw_transport(fw_exe, FAST, "--scale", "20", *COUPLED)
+    t.connect()
+    assert wait_for(lambda: t.snapshot().state is LinkState.CONNECTED and t.snapshot().joints)
+    yield t
+    t.disconnect()
+
+
+# ---- elbow servo (MG90S design, the default build) ---------------------------
+
+def test_servo_elbow_follows_the_command_and_motor_a_alone_turns_theta1(fw):
+    assert motors(fw) == (0, 90.0)                               # power-up: θ1 0, servo at 90°
+    fw.enqueue([((deg_to_rad(90), deg_to_rad(90)), deg_to_rad(90))])   # shoulder only
+    assert wait_for(lambda: not fw.busy(), 10)
+    assert wait_for(lambda: motors(fw) == (round(90 * STEPS_PER_DEG), 90.0))
+    fw.enqueue([((deg_to_rad(90), deg_to_rad(15)), deg_to_rad(90))])    # elbow only
+    assert wait_for(lambda: not fw.busy(), 10)
+    assert wait_for(lambda: motors(fw) == (round(90 * STEPS_PER_DEG), 15.0))
+    assert joints_deg(fw) == pytest.approx((90.0, 15.0), abs=1e-3)       # telemetry = servo command
+
+
+def test_servo_elbow_limits_are_one_sided(fw):
+    fw.enqueue([((0.0, deg_to_rad(-5)), deg_to_rad(30))])                # bends the wrong way
+    assert wait_for(lambda: fw.snapshot().state is LinkState.FAULT)
+    assert "limit" in fw.snapshot().fault
+
+
+def test_stop_leaves_the_servo_where_it_was(fw):
+    fw.enqueue(move_to(fw.snapshot().joints, (deg_to_rad(200), deg_to_rad(10)), FAST))
+    time.sleep(0.1)
+    fw.estop()
+    time.sleep(0.2)
+    a, servo = motors(fw)
+    assert 10.0 < servo < 90.0                                   # caught mid-move, not snapped anywhere
+    time.sleep(0.3)
+    assert motors(fw) == (a, servo)
+
+
+def test_homing_moves_the_servo_smoothly(fw):
+    fw.enqueue(move_to(fw.snapshot().joints, (deg_to_rad(30), deg_to_rad(170)), FAST))
+    assert wait_for(lambda: not fw.busy(), 20)
+    fw.home()
+    seen = set()
+    end = time.monotonic() + 10
+    while time.monotonic() < end and not any(e.text == "HOMED" for e in list(fw.events.queue)):
+        seen.add(round(joints_deg(fw)[1]))
+        time.sleep(0.005)
+    assert len([v for v in seen if 95 < v < 165]) >= 5           # passed through in-between angles
+    assert wait_for(lambda: joints_deg(fw) == pytest.approx((0.0, 90.0), abs=1e-3))
+
+
+# ---- 2-stepper belt design (ELBOW_DRIVE 1), same core ------------------------
+
+def test_belt_coupling_motor_b_follows_link_2_absolute_angle(fw_coupled):
     """2-stepper arm: motor B sets link 2's absolute angle (θ1 + θ2), through 1:1 belts."""
+    fw = fw_coupled
     assert motors(fw) == (0, round(90 * STEPS_PER_DEG))          # θ1 0, θ2 90 at power-up
     # turn only the shoulder: both motors must turn, the elbow angle must not change
     fw.enqueue([((deg_to_rad(90), deg_to_rad(90)), deg_to_rad(90))])
@@ -195,7 +255,7 @@ def test_motor_b_step_rate_stretches_the_segment(fw_exe):
     (1067 steps) and alone would need 0.071 s at MAX_STEP_RATE. Motor B turns
     Δθ1 + Δθ2 = 240° (2133 steps) and needs 0.142 s. A firmware that only checked
     motor A would ask B for 30 000 steps/s and lose steps on real hardware."""
-    t = fw_transport(fw_exe, FAST, "--scale", "1")
+    t = fw_transport(fw_exe, FAST, "--scale", "1", *COUPLED)
     t.connect()
     try:
         assert wait_for(lambda: t.snapshot().joints is not None)
@@ -215,7 +275,7 @@ def test_motor_b_step_rate_stretches_the_segment(fw_exe):
 
 
 def test_estop_halts_and_latches(fw):
-    fw.enqueue(move_to(fw.snapshot().joints, (deg_to_rad(-300), deg_to_rad(-100)), FAST))
+    fw.enqueue(move_to(fw.snapshot().joints, (deg_to_rad(-300), deg_to_rad(150)), FAST))
     time.sleep(0.15)
     fw.estop()
     time.sleep(0.2)
@@ -230,7 +290,7 @@ def test_estop_halts_and_latches(fw):
 
 
 def test_theta2_limit_refusal_faults_the_gui_link(fw):
-    fw.enqueue([((0.0, deg_to_rad(170)), deg_to_rad(30))])
+    fw.enqueue([((0.0, deg_to_rad(179)), deg_to_rad(30))])            # past the 175° fold limit
     assert wait_for(lambda: fw.snapshot().state is LinkState.FAULT)
     assert "refused move" in fw.snapshot().fault and "limit" in fw.snapshot().fault
 
@@ -334,7 +394,7 @@ def test_dead_home_switch_gives_up_with_error(fw_exe):
 
 @pytest.mark.parametrize("name", list(PATTERNS))
 def test_every_pattern_runs_on_the_firmware(fw_exe, name):
-    s = Settings(ack_timeout_s=1.0)
+    s = MG90S
     t = fw_transport(fw_exe, s, "--scale", "40")
     t.connect()
     try:
@@ -347,7 +407,7 @@ def test_every_pattern_runs_on_the_firmware(fw_exe, name):
         assert wait_for(lambda: t.snapshot().job_done == len(plan.moves), 60), \
             (t.snapshot().job_done, len(plan.moves), t.snapshot().fault)
         g = s.geometry()
-        # θ1 lands within one motor step; at the rim that is ~0.6 mm of ball travel
+        # θ1 lands within one motor step: ~0.3 mm of ball travel at this arm's 140 mm reach
         assert wait_for(lambda: math.dist(fk(t.snapshot().joints, g), plan.points[-1]) < 1.0)
     finally:
         t.disconnect()
@@ -360,7 +420,7 @@ def test_gui_drives_the_firmware(fw_exe):
     from PySide6.QtWidgets import QApplication
     from gui.main_window import MainWindow
     app = QApplication.instance() or QApplication([])
-    s = Settings(ack_timeout_s=1.0)
+    s = MG90S
     w = MainWindow(s)
     w.show()
     w.transport = fw_transport(fw_exe, s, "--scale", "40")

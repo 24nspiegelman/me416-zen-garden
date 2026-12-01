@@ -5,17 +5,24 @@
 // through Hal, calls feedChar() for every received byte and tick() as often as it can.
 //
 // Implements protocol.md v1. On the wire everything is joint angles (θ1, θ2); the
-// mapping to the two motors (belt coupling) happens only in motorTargets() and
-// theta1()/theta2(). θ1 is cumulative (continuous rotation): never wrapped.
+// mapping to the actuators happens only in motorTargets(), applyCommand() and
+// theta1()/theta2(). θ1 is always a stepper (motor A), cumulative and never wrapped.
+// The elbow is one of (CoreConfig::elbow_drive):
+//   ELBOW_SERVO            a hobby servo on link 1 (MG90S design): no feedback
+//   ELBOW_STEPPER_COUPLED  motor B on the base, belts through the shoulder: B = θ1 + θ2
+//   ELBOW_STEPPER_DIRECT   motor B drives the elbow joint itself:          B = θ2
 #pragma once
 #include <stdint.h>
 
+enum ElbowDrive { ELBOW_SERVO = 0, ELBOW_STEPPER_COUPLED = 1, ELBOW_STEPPER_DIRECT = 2 };
+
 struct Hal {
-  // motor 0 = A (θ1), motor 1 = B (link 2)
+  // motor 0 = A (θ1), motor 1 = B (elbow stepper designs only)
   virtual int32_t stepperPosition(int m) = 0;          // steps issued, cumulative
   virtual void stepperTarget(int m, int32_t steps) = 0; // the step ISR chases this
   virtual void stepperHold() = 0;                       // both motors: target = position, now
   virtual void stepperShift(int m, int32_t delta) = 0;  // re-zero: position and target += delta
+  virtual void servoWrite(float theta2_deg) = 0;        // elbow servo designs only
   virtual bool homeSwitch() = 0;                        // true while the θ1 switch is pressed
   virtual void writeLine(const char* line) = 0;         // send one line (sketch adds '\n')
   virtual ~Hal() {}
@@ -24,7 +31,7 @@ struct Hal {
 struct CoreConfig {
   double steps_per_deg_a;        // motor A steps per degree of θ1
   double steps_per_deg_b;        // motor B steps per degree of its joint angle
-  bool elbow_coupled;            // motor B angle = θ1 + θ2 (else = θ2)
+  int elbow_drive;               // ElbowDrive
   double max_step_rate;          // steps/s, per motor
   float theta2_min, theta2_max;  // deg
   double home_t1;                // deg
@@ -47,9 +54,10 @@ class ZenCore {
   void handleLine(char* line);             // one complete command (modified in place)
   void tick(uint32_t now_us);              // advance motion, emit telemetry
 
-  // measured from the motors' step counts (deg)
+  // θ1 from motor A's step count; θ2 from motor B's (or the servo command) (deg)
   double theta1() const;
   double theta2() const;
+  bool elbowIsServo() const { return cfg_.elbow_drive == ELBOW_SERVO; }
   bool homed() const { return homed_; }
   bool latched() const { return latched_; }
   int queued() const { return count_; }

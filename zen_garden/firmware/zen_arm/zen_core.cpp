@@ -15,7 +15,7 @@ CoreConfig defaultCoreConfig() {
   CoreConfig c;
   c.steps_per_deg_a = STEPS_PER_DEG_A;
   c.steps_per_deg_b = STEPS_PER_DEG_B;
-  c.elbow_coupled = ELBOW_COUPLED != 0;
+  c.elbow_drive = ELBOW_DRIVE;
   c.max_step_rate = MAX_STEP_RATE;
   c.theta2_min = THETA2_MIN_DEG;
   c.theta2_max = THETA2_MAX_DEG;
@@ -70,8 +70,10 @@ static bool parseU32(const char* t, uint32_t* out) {
 // ---------------------------------------------------------------- kinematics of the drive
 
 void ZenCore::motorTargets(double t1, double t2, int32_t* a, int32_t* b) const {
-  double motor_b_deg = cfg_.elbow_coupled ? t1 + t2 : t2;   // B sets link 2's absolute angle
   *a = (int32_t)llround(t1 * cfg_.steps_per_deg_a);
+  if (cfg_.elbow_drive == ELBOW_SERVO) { *b = 0; return; }     // no motor B
+  // coupled: B sets link 2's absolute angle, through belts that pass the shoulder
+  double motor_b_deg = cfg_.elbow_drive == ELBOW_STEPPER_COUPLED ? t1 + t2 : t2;
   *b = (int32_t)llround(motor_b_deg * cfg_.steps_per_deg_b);
 }
 
@@ -80,8 +82,9 @@ double ZenCore::theta1() const {
 }
 
 double ZenCore::theta2() const {
+  if (cfg_.elbow_drive == ELBOW_SERVO) return cmd_t2_;          // a hobby servo can't report back
   double b = hal_.stepperPosition(1) / cfg_.steps_per_deg_b;
-  return cfg_.elbow_coupled ? b - theta1() : b;
+  return cfg_.elbow_drive == ELBOW_STEPPER_COUPLED ? b - theta1() : b;
 }
 
 // ---------------------------------------------------------------- core
@@ -103,13 +106,14 @@ void ZenCore::applyCommand() {
   int32_t a, b;
   motorTargets(cmd_t1_, cmd_t2_, &a, &b);
   hal_.stepperTarget(0, a);
-  hal_.stepperTarget(1, b);
+  if (elbowIsServo()) hal_.servoWrite((float)cmd_t2_);
+  else hal_.stepperTarget(1, b);
 }
 
 // After a hold: make the commanded angles match where the motors really are.
 void ZenCore::commandFromMotors() {
   cmd_t1_ = theta1();
-  cmd_t2_ = theta2();
+  if (!elbowIsServo()) cmd_t2_ = theta2();    // a servo is wherever it was last commanded
 }
 
 // Re-zero θ1 to new_t1 without moving anything. With the coupled belt, motor B's angle
@@ -121,7 +125,7 @@ void ZenCore::rezeroTheta1(double new_t1) {
   motorTargets(cmd_t1_, cmd_t2_, &a0, &b0);
   motorTargets(new_t1, cmd_t2_, &a1, &b1);
   hal_.stepperShift(0, a1 - a0);
-  hal_.stepperShift(1, b1 - b0);
+  if (!elbowIsServo()) hal_.stepperShift(1, b1 - b0);
   cmd_t1_ = new_t1;
 }
 
@@ -131,10 +135,11 @@ void ZenCore::begin(uint32_t now_us) {
   int32_t a, b;
   motorTargets(cfg_.home_t1, cfg_.home_t2, &a, &b);
   hal_.stepperShift(0, a - hal_.stepperPosition(0));
-  hal_.stepperShift(1, b - hal_.stepperPosition(1));
+  if (!elbowIsServo()) hal_.stepperShift(1, b - hal_.stepperPosition(1));
   hal_.stepperHold();
   cmd_t1_ = cfg_.home_t1;
   cmd_t2_ = cfg_.home_t2;
+  if (elbowIsServo()) hal_.servoWrite((float)cmd_t2_);    // the servo jumps here at power-up
   next_tel_us_ = now_us;
   reply("READY %d %d", kProtocolVersion, kQueue);
 }
@@ -166,7 +171,10 @@ void ZenCore::handleLine(char* line) {
   else if (ieq(cmd, "HOME")) cmdHome();
   else if (ieq(cmd, "STATUS?")) cmdStatus();
   else if (ieq(cmd, "MOTORS?")) {                    // bring-up diagnostic (debug line)
-    reply("# MOTORS A %ld B %ld", (long)hal_.stepperPosition(0), (long)hal_.stepperPosition(1));
+    if (elbowIsServo())
+      reply("# MOTORS A %ld SERVO %.2f", (long)hal_.stepperPosition(0), cmd_t2_);
+    else
+      reply("# MOTORS A %ld B %ld", (long)hal_.stepperPosition(0), (long)hal_.stepperPosition(1));
   }
   else reply("ERR ? unknown");
 }

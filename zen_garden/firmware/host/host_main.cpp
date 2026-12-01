@@ -2,8 +2,9 @@
 //
 // Serial is stdin/stdout, so the GUI's Transport can drive it through a pipe
 // exactly as it drives the ESP32 over USB. The hardware is modelled:
-//   * two steppers (A = link 1, B = link 2 through the belts): each position chases
-//     its target at no more than MAX_STEP_RATE steps/s
+//   * motor A (link 1) and, in stepper-elbow modes, motor B: each position chases its
+//     target at no more than MAX_STEP_RATE steps/s
+//   * elbow servo (servo mode): follows the command instantly; the last command is kept
 //   * home switch (optional): closed while link 1's physical angle is within
 //     [switch_at, switch_at + 2°) modulo 360
 //
@@ -12,6 +13,8 @@
 //           --dead-switch 1  switch homing enabled, but the switch never closes (broken wire)
 //           --tick-us N      call tick() at most every N simulated µs (a slow, busy main loop)
 //           --start-t1 DEG   link 1's physical angle at power-up (default: the home angle)
+//           --elbow MODE     servo | coupled | direct (default: ELBOW_DRIVE from config.h)
+//           --t2-min DEG / --t2-max DEG   override the θ2 limits
 //
 // Build: python -m ziglang c++ -std=c++17 -O2 -I../zen_arm ../zen_arm/zen_core.cpp host_main.cpp -o fw_host.exe
 
@@ -61,6 +64,9 @@ struct SimHal : Hal {
   void stepperTarget(int i, int32_t s) override { m[i].target = s; }
   void stepperHold() override { for (auto& x : m) x.target = x.pos; }
   void stepperShift(int i, int32_t d) override { m[i].pos += d; m[i].target += d; }
+  float servo_deg = 0;
+  int servo_writes = 0;
+  void servoWrite(float t2) override { servo_deg = t2; ++servo_writes; }
   bool homeSwitch() override {
     if (!has_switch || dead_switch) return false;
     double link1 = (m[0].phys - phys_a_zero) / steps_per_deg_a;
@@ -90,6 +96,13 @@ int main(int argc, char** argv) {
     else if (!std::strcmp(argv[i], "--start-t1")) start_t1 = std::atof(argv[i + 1]);
     else if (!std::strcmp(argv[i], "--dead-switch")) { hal.has_switch = true; hal.dead_switch = true; }
     else if (!std::strcmp(argv[i], "--tick-us")) tick_us = (uint32_t)std::atol(argv[i + 1]);
+    else if (!std::strcmp(argv[i], "--t2-min")) cfg.theta2_min = (float)std::atof(argv[i + 1]);
+    else if (!std::strcmp(argv[i], "--t2-max")) cfg.theta2_max = (float)std::atof(argv[i + 1]);
+    else if (!std::strcmp(argv[i], "--elbow")) {
+      const char* v = argv[i + 1];
+      cfg.elbow_drive = !std::strcmp(v, "coupled") ? ELBOW_STEPPER_COUPLED
+                      : !std::strcmp(v, "direct") ? ELBOW_STEPPER_DIRECT : ELBOW_SERVO;
+    }
   }
   cfg.has_home_switch = hal.has_switch;
   hal.steps_per_deg_a = cfg.steps_per_deg_a;

@@ -1,6 +1,6 @@
 {
-  "l1_mm": 150.0,
-  "l2_mm": 150.0,
+  "l1_mm": 152.4,
+  "l2_mm": 152.4,
   "theta1_min_deg": -180.0,
   "theta1_max_deg": 180.0,
   "theta1_continuous": true,

@@ -125,10 +125,10 @@ def test_arrow_key_nudges_by_step(app, win):
     assert spin(app, lambda: idle(win))
     spin(app, lambda: False, 0.1)
     assert ball(win)[1] - y1 == pytest.approx(-100, abs=0.05)
-    # (170, 50) + 5 x 20 mm up twice would end at (170, 250): 302 mm out, past the 300 mm reach
+    # (x, 50) + 5 x 20 mm up twice ends 200 mm higher: past the arm's reach (L1 + L2)
     QTest.keyClick(win.table, Qt.Key_Up, Qt.ShiftModifier)
     QTest.keyClick(win.table, Qt.Key_Up, Qt.ShiftModifier)
-    assert "Refused" in win.manual.msg.text() and "302" in win.manual.msg.text()
+    assert "Refused" in win.manual.msg.text() and "max reach" in win.manual.msg.text()
 
 
 def test_arrow_keys_left_alone_in_number_boxes(app, win):

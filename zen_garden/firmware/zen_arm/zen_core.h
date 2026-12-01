@@ -1,27 +1,31 @@
 // zen_core.h: protocol, motion queue and homing for the zen garden arm.
 //
-// Pure C++ (no Arduino headers), so it can also be built and tested on a PC.
-// The sketch (zen_arm.ino) supplies the hardware through the Hal interface and
-// calls feedChar() for every received byte and tick() as often as it can.
+// Pure C++ (no Arduino headers), so it also builds and runs on a PC (firmware/host)
+// where the GUI's tests drive it. The sketch (zen_arm.ino) supplies the hardware
+// through Hal, calls feedChar() for every received byte and tick() as often as it can.
 //
-// Implements protocol.md v1. θ1 is cumulative (continuous rotation): never wrapped.
+// Implements protocol.md v1. On the wire everything is joint angles (θ1, θ2); the
+// mapping to the two motors (belt coupling) happens only in motorTargets() and
+// theta1()/theta2(). θ1 is cumulative (continuous rotation): never wrapped.
 #pragma once
 #include <stdint.h>
 
 struct Hal {
-  virtual int32_t stepperPosition() = 0;           // θ1 steps, cumulative
-  virtual void stepperTarget(int32_t steps) = 0;   // step ISR chases this
-  virtual void stepperHold() = 0;                  // stop now: target = position
-  virtual void stepperShift(int32_t delta) = 0;    // re-zero: position and target += delta
-  virtual void servoWrite(float theta2_deg) = 0;   // command θ2 (sketch maps it to a pulse)
-  virtual bool homeSwitch() = 0;                   // true while the θ1 switch is pressed
-  virtual void writeLine(const char* line) = 0;    // send one line (sketch adds '\n')
+  // motor 0 = A (θ1), motor 1 = B (link 2)
+  virtual int32_t stepperPosition(int m) = 0;          // steps issued, cumulative
+  virtual void stepperTarget(int m, int32_t steps) = 0; // the step ISR chases this
+  virtual void stepperHold() = 0;                       // both motors: target = position, now
+  virtual void stepperShift(int m, int32_t delta) = 0;  // re-zero: position and target += delta
+  virtual bool homeSwitch() = 0;                        // true while the θ1 switch is pressed
+  virtual void writeLine(const char* line) = 0;         // send one line (sketch adds '\n')
   virtual ~Hal() {}
 };
 
 struct CoreConfig {
-  double steps_per_deg;
-  double max_step_rate;          // steps/s
+  double steps_per_deg_a;        // motor A steps per degree of θ1
+  double steps_per_deg_b;        // motor B steps per degree of its joint angle
+  bool elbow_coupled;            // motor B angle = θ1 + θ2 (else = θ2)
+  double max_step_rate;          // steps/s, per motor
   float theta2_min, theta2_max;  // deg
   double home_t1;                // deg
   float home_t2;                 // deg
@@ -38,22 +42,25 @@ class ZenCore {
   static const int kLineMax = 96;
 
   ZenCore(Hal& hal, const CoreConfig& cfg);
-  void begin(uint32_t now_us);             // sends READY, commands the power-up pose
+  void begin(uint32_t now_us);             // sends READY, sets the power-up pose
   void feedChar(char c);                   // bytes from the serial port
   void handleLine(char* line);             // one complete command (modified in place)
   void tick(uint32_t now_us);              // advance motion, emit telemetry
 
-  // read-only state (for tests and the sketch)
-  double theta1() const;                   // deg, from the stepper position
-  float theta2() const { return cmd_t2_; }
+  // measured from the motors' step counts (deg)
+  double theta1() const;
+  double theta2() const;
   bool homed() const { return homed_; }
   bool latched() const { return latched_; }
   int queued() const { return count_; }
 
+  // joint angles -> motor step targets (the one place the belt coupling lives)
+  void motorTargets(double t1, double t2, int32_t* a, int32_t* b) const;
+
  private:
-  struct Seg { uint32_t seq; double t1; float t2; float speed; };
+  struct Seg { uint32_t seq; double t1; double t2; float speed; };
   enum Mode { IDLE, MOVING, HOMING };
-  enum HomeStage { H_NONE, H_SERVO, H_SEARCH, H_TO_HOME };
+  enum HomeStage { H_NONE, H_ELBOW, H_SEARCH, H_TO_HOME };
 
   void reply(const char* fmt, ...);
   void cmdMoveJ(char* args);
@@ -61,8 +68,10 @@ class ZenCore {
   void cmdHome();
   void cmdStatus();
   bool startNext(uint32_t start_us);
-  void beginSegment(double t1, float t2, float speed, uint32_t start_us);
+  void beginSegment(double t1, double t2, float speed, uint32_t start_us);
   void applyCommand();
+  void commandFromMotors();
+  void rezeroTheta1(double new_t1);
   void finishHoming();
 
   Hal& hal_;
@@ -74,12 +83,11 @@ class ZenCore {
   bool active_ = false;
   bool active_is_move_ = false;
   uint32_t active_seq_ = 0;
-  double s_t1_ = 0, e_t1_ = 0;
-  float s_t2_ = 0, e_t2_ = 0;
+  double s_t1_ = 0, e_t1_ = 0, s_t2_ = 0, e_t2_ = 0;
   uint32_t seg_start_us_ = 0, seg_dur_us_ = 0;
 
-  double cmd_t1_ = 0;     // commanded θ1 (deg, cumulative)
-  float cmd_t2_ = 0;      // commanded θ2 (deg)
+  double cmd_t1_ = 0;     // commanded joint angles (deg; θ1 cumulative)
+  double cmd_t2_ = 0;
   Mode mode_ = IDLE;
   HomeStage home_stage_ = H_NONE;
   double home_search_start_ = 0;

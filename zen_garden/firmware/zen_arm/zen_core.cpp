@@ -13,7 +13,9 @@ static const int kProtocolVersion = 1;
 
 CoreConfig defaultCoreConfig() {
   CoreConfig c;
-  c.steps_per_deg = STEPS_PER_DEG;
+  c.steps_per_deg_a = STEPS_PER_DEG_A;
+  c.steps_per_deg_b = STEPS_PER_DEG_B;
+  c.elbow_coupled = ELBOW_COUPLED != 0;
   c.max_step_rate = MAX_STEP_RATE;
   c.theta2_min = THETA2_MIN_DEG;
   c.theta2_max = THETA2_MAX_DEG;
@@ -65,14 +67,27 @@ static bool parseU32(const char* t, uint32_t* out) {
   return true;
 }
 
+// ---------------------------------------------------------------- kinematics of the drive
+
+void ZenCore::motorTargets(double t1, double t2, int32_t* a, int32_t* b) const {
+  double motor_b_deg = cfg_.elbow_coupled ? t1 + t2 : t2;   // B sets link 2's absolute angle
+  *a = (int32_t)llround(t1 * cfg_.steps_per_deg_a);
+  *b = (int32_t)llround(motor_b_deg * cfg_.steps_per_deg_b);
+}
+
+double ZenCore::theta1() const {
+  return hal_.stepperPosition(0) / cfg_.steps_per_deg_a;
+}
+
+double ZenCore::theta2() const {
+  double b = hal_.stepperPosition(1) / cfg_.steps_per_deg_b;
+  return cfg_.elbow_coupled ? b - theta1() : b;
+}
+
 // ---------------------------------------------------------------- core
 
 ZenCore::ZenCore(Hal& hal, const CoreConfig& cfg) : hal_(hal), cfg_(cfg) {
   homed_ = !cfg_.has_home_switch;
-}
-
-double ZenCore::theta1() const {
-  return hal_.stepperPosition() / cfg_.steps_per_deg;
 }
 
 void ZenCore::reply(const char* fmt, ...) {
@@ -84,14 +99,42 @@ void ZenCore::reply(const char* fmt, ...) {
   hal_.writeLine(buf);
 }
 
+void ZenCore::applyCommand() {
+  int32_t a, b;
+  motorTargets(cmd_t1_, cmd_t2_, &a, &b);
+  hal_.stepperTarget(0, a);
+  hal_.stepperTarget(1, b);
+}
+
+// After a hold: make the commanded angles match where the motors really are.
+void ZenCore::commandFromMotors() {
+  cmd_t1_ = theta1();
+  cmd_t2_ = theta2();
+}
+
+// Re-zero θ1 to new_t1 without moving anything. With the coupled belt, motor B's angle
+// includes θ1, so its count moves by the same number of degrees to keep θ2 unchanged.
+// Shifts are computed from the commanded targets, not positions: a motor that is still a
+// few steps behind its target must finish those steps.
+void ZenCore::rezeroTheta1(double new_t1) {
+  int32_t a0, b0, a1, b1;
+  motorTargets(cmd_t1_, cmd_t2_, &a0, &b0);
+  motorTargets(new_t1, cmd_t2_, &a1, &b1);
+  hal_.stepperShift(0, a1 - a0);
+  hal_.stepperShift(1, b1 - b0);
+  cmd_t1_ = new_t1;
+}
+
 void ZenCore::begin(uint32_t now_us) {
   now_us_ = now_us;
-  // Power-up pose: without switches, the arm is assumed to be at the home pose.
-  hal_.stepperShift((int32_t)llround(cfg_.home_t1 * cfg_.steps_per_deg) - hal_.stepperPosition());
+  // Power-up pose: without a switch, the arm is assumed to be at the home pose.
+  int32_t a, b;
+  motorTargets(cfg_.home_t1, cfg_.home_t2, &a, &b);
+  hal_.stepperShift(0, a - hal_.stepperPosition(0));
+  hal_.stepperShift(1, b - hal_.stepperPosition(1));
+  hal_.stepperHold();
   cmd_t1_ = cfg_.home_t1;
   cmd_t2_ = cfg_.home_t2;
-  hal_.servoWrite(cmd_t2_);
-  hal_.stepperHold();
   next_tel_us_ = now_us;
   reply("READY %d %d", kProtocolVersion, kQueue);
 }
@@ -122,6 +165,9 @@ void ZenCore::handleLine(char* line) {
   else if (ieq(cmd, "CLEAR")) { latched_ = false; reply("OK CLEAR"); }
   else if (ieq(cmd, "HOME")) cmdHome();
   else if (ieq(cmd, "STATUS?")) cmdStatus();
+  else if (ieq(cmd, "MOTORS?")) {                    // bring-up diagnostic (debug line)
+    reply("# MOTORS A %ld B %ld", (long)hal_.stepperPosition(0), (long)hal_.stepperPosition(1));
+  }
   else reply("ERR ? unknown");
 }
 
@@ -144,7 +190,7 @@ void ZenCore::cmdMoveJ(char* args) {
   if (mode_ == HOMING) { reply("ERR %lu homing", (unsigned long)seq); return; }
   if (count_ >= kQueue) { reply("ERR %lu full", (unsigned long)seq); return; }
   Seg& s = q_[(head_ + count_) % kQueue];
-  s.seq = seq; s.t1 = t1; s.t2 = (float)t2; s.speed = (float)spd;
+  s.seq = seq; s.t1 = t1; s.t2 = t2; s.speed = (float)spd;
   ++count_;
   reply("OK %lu", (unsigned long)seq);
 }
@@ -155,14 +201,14 @@ void ZenCore::cmdStop() {
   mode_ = IDLE;
   home_stage_ = H_NONE;
   hal_.stepperHold();
-  cmd_t1_ = theta1();            // continue from where the stepper really is
+  commandFromMotors();           // continue from where the motors really are
   latched_ = true;
   reply("STOPPED");
 }
 
 void ZenCore::cmdStatus() {
   const char* st = latched_ ? "STOPPED" : mode_ == HOMING ? "HOMING" : (active_ || count_) ? "MOVING" : "IDLE";
-  reply("STATUS %.3f %.3f %d %d %s", theta1(), cmd_t2_, homed_ ? 1 : 0, kQueue - count_, st);
+  reply("STATUS %.3f %.3f %d %d %s", theta1(), theta2(), homed_ ? 1 : 0, kQueue - count_, st);
 }
 
 void ZenCore::cmdHome() {
@@ -171,32 +217,32 @@ void ZenCore::cmdHome() {
   active_ = false;
   mode_ = HOMING;
   reply("OK HOME");
-  // 1) bring θ2 to its home angle first (servo: absolute, no search needed)
-  home_stage_ = H_SERVO;
+  // 1) set the elbow to its home angle, θ1 still
+  home_stage_ = H_ELBOW;
   beginSegment(cmd_t1_, cfg_.home_t2, cfg_.homing_speed, now_us_);
 }
 
 void ZenCore::finishHoming() {
-  // θ1 restarts from the home angle (protocol.md): re-zero the cumulative count.
-  // Shift relative to the commanded target, not the position: the stepper may
-  // still be a few steps behind, and it must finish those steps.
-  int32_t want = (int32_t)llround(cfg_.home_t1 * cfg_.steps_per_deg);
-  int32_t target = (int32_t)llround(cmd_t1_ * cfg_.steps_per_deg);
-  hal_.stepperShift(want - target);
-  cmd_t1_ = cfg_.home_t1;
+  rezeroTheta1(cfg_.home_t1);    // θ1 restarts from the home angle (protocol.md)
   homed_ = true;
   mode_ = IDLE;
   home_stage_ = H_NONE;
   reply("HOMED");
 }
 
-void ZenCore::beginSegment(double t1, float t2, float speed, uint32_t start_us) {
+void ZenCore::beginSegment(double t1, double t2, float speed, uint32_t start_us) {
   s_t1_ = cmd_t1_; s_t2_ = cmd_t2_;
   e_t1_ = t1; e_t2_ = t2;
-  double d1 = fabs(e_t1_ - s_t1_), d2 = fabs((double)e_t2_ - s_t2_);
+  double d1 = fabs(e_t1_ - s_t1_), d2 = fabs(e_t2_ - s_t2_);
   double dist = d1 > d2 ? d1 : d2;
   double dur_s = dist / speed;
-  double min_s = d1 * cfg_.steps_per_deg / cfg_.max_step_rate;   // never ask for more steps/s than the motor does
+  // Never ask a motor for more steps/s than it can do. With the coupled belt, motor B
+  // turns by Δθ1 + Δθ2, which can be up to twice the joint speed.
+  int32_t a0, b0, a1, b1;
+  motorTargets(s_t1_, s_t2_, &a0, &b0);
+  motorTargets(e_t1_, e_t2_, &a1, &b1);
+  double steps = fabs((double)a1 - a0) > fabs((double)b1 - b0) ? fabs((double)a1 - a0) : fabs((double)b1 - b0);
+  double min_s = steps / cfg_.max_step_rate;
   if (dur_s < min_s) dur_s = min_s;
   seg_dur_us_ = (uint32_t)(dur_s * 1e6);
   seg_start_us_ = start_us;
@@ -215,11 +261,6 @@ bool ZenCore::startNext(uint32_t start_us) {
   return true;
 }
 
-void ZenCore::applyCommand() {
-  hal_.stepperTarget((int32_t)llround(cmd_t1_ * cfg_.steps_per_deg));
-  hal_.servoWrite(cmd_t2_);
-}
-
 void ZenCore::tick(uint32_t now_us) {
   now_us_ = now_us;
 
@@ -227,9 +268,9 @@ void ZenCore::tick(uint32_t now_us) {
   if (mode_ == HOMING && home_stage_ == H_SEARCH) {
     if (hal_.homeSwitch()) {
       hal_.stepperHold();
-      int32_t at = (int32_t)llround(cfg_.home_switch_t1 * cfg_.steps_per_deg);
-      hal_.stepperShift(at - hal_.stepperPosition());
-      cmd_t1_ = cfg_.home_switch_t1;
+      active_ = false;
+      commandFromMotors();
+      rezeroTheta1(cfg_.home_switch_t1);
       home_stage_ = H_TO_HOME;
       double t1 = cfg_.home_t1 + 360.0 * round((cmd_t1_ - cfg_.home_t1) / 360.0);
       beginSegment(t1, cfg_.home_t2, cfg_.homing_speed, now_us);
@@ -238,7 +279,7 @@ void ZenCore::tick(uint32_t now_us) {
       home_stage_ = H_NONE;
       active_ = false;
       hal_.stepperHold();
-      cmd_t1_ = theta1();
+      commandFromMotors();
       reply("ERR HOME no_switch");
     } else if (!active_) {
       beginSegment(cmd_t1_ + cfg_.home_search_max, cmd_t2_, cfg_.homing_speed, now_us);
@@ -250,20 +291,18 @@ void ZenCore::tick(uint32_t now_us) {
 
   if (active_) {
     uint32_t el = now_us - seg_start_us_;           // unsigned: survives micros() wrap
-    // (applyCommand below runs even when this segment just ended and nothing follows,
-    // so the stepper always gets the exact end target.)
     if (seg_dur_us_ == 0 || el >= seg_dur_us_) {
       cmd_t1_ = e_t1_;
       cmd_t2_ = e_t2_;
       active_ = false;
       uint32_t end_us = seg_start_us_ + seg_dur_us_;
       if (mode_ == HOMING) {
-        if (home_stage_ == H_SERVO) {
+        if (home_stage_ == H_ELBOW) {
           if (cfg_.has_home_switch) {
             home_stage_ = H_SEARCH;
             home_search_start_ = cmd_t1_;
           } else {
-            home_stage_ = H_TO_HOME;               // no switch: go to the nearest copy of home θ1
+            home_stage_ = H_TO_HOME;               // no switch: nearest copy of home θ1
             double t1 = cfg_.home_t1 + 360.0 * round((cmd_t1_ - cfg_.home_t1) / 360.0);
             beginSegment(t1, cfg_.home_t2, cfg_.homing_speed, end_us);
           }
@@ -279,13 +318,15 @@ void ZenCore::tick(uint32_t now_us) {
     } else {
       double f = (double)el / seg_dur_us_;
       cmd_t1_ = s_t1_ + (e_t1_ - s_t1_) * f;
-      cmd_t2_ = (float)(s_t2_ + (e_t2_ - s_t2_) * f);
+      cmd_t2_ = s_t2_ + (e_t2_ - s_t2_) * f;
     }
+    // Applied even when the segment just ended and nothing follows, so the motors
+    // always get the exact end target.
     applyCommand();
   }
 
   if ((int32_t)(now_us - next_tel_us_) >= 0) {
-    reply("T %.3f %.3f", theta1(), cmd_t2_);
+    reply("T %.3f %.3f", theta1(), theta2());
     next_tel_us_ = now_us + 1000000u / cfg_.telemetry_hz;
   }
 }

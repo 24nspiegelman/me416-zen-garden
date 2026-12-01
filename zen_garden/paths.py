@@ -569,6 +569,29 @@ class Plan:
         return not self.problems
 
 
+def _densify_at(pts: list[Point], sol: PathSolution, max_step: float,
+                clipped: list[int]) -> tuple[list[Point], list[int]]:
+    """Insert evenly spaced points into each segment whose joint step exceeded
+    max_step, enough to bring it under (with margin). Clipped marks move with
+    their points; inserted points between two clipped points are clipped too."""
+    jumps = set(sol.jumps)
+    clip_set = set(clipped)
+    out: list[Point] = []
+    out_clip: list[int] = []
+    for i, p in enumerate(pts):
+        if i in jumps and i > 0 and sol.joints[i - 1] is not None and sol.joints[i] is not None:
+            n = min(64, 2 * math.ceil(joint_distance(sol.joints[i - 1], sol.joints[i]) / max_step))
+            a = pts[i - 1]
+            for k in range(1, n):
+                if i - 1 in clip_set and i in clip_set:
+                    out_clip.append(len(out))
+                out.append((a[0] + (p[0] - a[0]) * k / n, a[1] + (p[1] - a[1]) * k / n))
+        if i in clip_set:
+            out_clip.append(len(out))
+        out.append(p)
+    return out, out_clip
+
+
 def plan_path(points: Sequence[Point], start: Joints, s: Settings,
               elbow: Optional[Elbow] = None, resample_mm: Optional[float] = None,
               clip: bool = False, orient: bool = True) -> Plan:
@@ -591,13 +614,25 @@ def plan_path(points: Sequence[Point], start: Joints, s: Settings,
         if clipped and shift:
             clipped = _on_clip_edge(pts, s)
     sol = solve_path(pts, g, want, table, s.max_joint_step(), start=start)
+    # Close to the base the joints turn fast for little ball travel, so evenly spaced
+    # points can be several degrees apart in joint space even though the motion is
+    # smooth. Subdivide those stretches; whatever still jumps afterwards is a real
+    # discontinuity (a θ1 wrap at a limit), not coarse sampling.
+    for _ in range(4):
+        if not sol.jumps or sol.unreachable:
+            break
+        pts, clipped = _densify_at(pts, sol, s.max_joint_step(), clipped)
+        sol = solve_path(pts, g, want, table, s.max_joint_step(), start=start)
     problems = []
     if not pts:
         problems.append("path is empty")
     if sol.unreachable:
         problems.append(f"{len(sol.unreachable)} of {len(pts)} points are unreachable"
                         + ("" if clip else " (try 'Clip to workspace')"))
-    if sol.jumps:
+    if sol.jumps and s.theta1_continuous:
+        i = sol.jumps[0]
+        problems.append(f"the arm would have to jump between poses near ({pts[i][0]:.0f}, {pts[i][1]:.0f}) mm")
+    elif sol.jumps:
         span = math.degrees(sol.theta1_span)
         width = s.theta1_max_deg - s.theta1_min_deg
         if span > width:

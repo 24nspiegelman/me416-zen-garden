@@ -117,7 +117,8 @@ class SettingsPanel(QWidget):
         row = QHBoxLayout()
         self.apply_btn = QPushButton("Apply and save")
         revert = QPushButton("Revert")
-        defaults = QPushButton("Placeholder defaults")
+        defaults = QPushButton("Reload saved")
+        defaults.setToolTip("Discard unsaved edits and reload the settings file")
         for b in (self.apply_btn, revert, defaults):
             b.setFocusPolicy(Qt.NoFocus)
             row.addWidget(b)
@@ -129,9 +130,13 @@ class SettingsPanel(QWidget):
 
         self.apply_btn.clicked.connect(lambda: self.apply_requested.emit(self.read()))
         revert.clicked.connect(lambda: self.load(self.s))
-        defaults.clicked.connect(lambda: self.load(Settings()))
+        self._config_path = config_path
+        defaults.clicked.connect(self._reload_saved)
         self.widgets["theta1_continuous"].toggled.connect(self._sync_enabled)
         self.load(settings)
+
+    def _reload_saved(self) -> None:
+        self.load(Settings.load(self._config_path) if self._config_path else self.s)
 
     def _sync_enabled(self) -> None:
         cont = self.widgets["theta1_continuous"].isChecked()

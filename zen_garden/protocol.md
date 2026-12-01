@@ -98,7 +98,7 @@ implementation you can read alongside this file.
 | `STATUS <θ1> <θ2> <homed 0/1> <queue_free> <IDLE|MOVING|HOMING|STOPPED>` | Reply to `STATUS?`. |
 | `T <θ1> <θ2>` | **Telemetry**: current measured or commanded angles, sent unprompted at **50 Hz** (about 1 kB/s, under 10% of a 115200-baud link), always, even when idle. |
 | `# <anything>` | Debug text. The PC logs it and otherwise ignores it. |
-| `# MOTORS A <steps> B <steps>` | Optional reply to `MOTORS?` (bring-up diagnostic): raw motor step counts. Not used by the GUI. |
+| `# MOTORS A <steps> SERVO <deg>` or `# MOTORS A <steps> B <steps>` | Optional reply to `MOTORS?` (bring-up diagnostic): motor A's step count, and the servo command or motor B's step count. Not used by the GUI. |
 
 Telemetry doubles as the heartbeat. The PC treats more than `ack_timeout_s` (default 2 s)
 with no line from the arm as a lost link.

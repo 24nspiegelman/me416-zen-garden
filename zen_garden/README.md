@@ -78,7 +78,7 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 ## Bringing up the real arm
 
-1. Flash the firmware in **`firmware/`** (ESP32-S3, two steppers on 1:1 belts, θ1 continuous),
+1. Flash the firmware in **`firmware/`** (ESP32, θ1 stepper with continuous rotation, MG90S servo elbow),
    after filling in `firmware/zen_arm/config.h`. See `firmware/README.md` for wiring, flashing and a
    Serial Monitor check. It implements `protocol.md`; if you write your own firmware instead, the
    simulated firmware `FakeArm` in `transport.py` (~150 lines) is a reference. Checklist:
@@ -114,15 +114,15 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 | Item | Value |
 |---|---|
-| Design | **"2 stepper" arm (confirmed)**: both NEMA 17s on the base plate, 1:1 GT2 belts; motor B sets link 2's absolute angle (θ2 = B − A, handled in firmware) |
-| L1, L2 | **152.4 mm, 152.4 mm (measured from CAD)**: shoulder → elbow → magnet notch |
-| Table | circle, 600 mm, base at center, 10 mm edge margin |
+| Design | **MG90S arm (confirmed)**: NEMA 17 at the table centre driving link 1 directly; MG90S servo on link 1 for the elbow; a 3-wire slip ring at the shoulder. (The 2-stepper belt design is still supported in firmware: `ELBOW_DRIVE 1`.) |
+| L1, L2 | **70 mm, 70 mm (measured from CAD)**: reach 140 mm |
+| Table | **circle, 296 mm sand bed (measured)** on a 12 in acrylic tray, base at center, 5 mm edge margin; **10 mm steel ball** |
 | θ1 | **continuous rotation (confirmed)**; θ1 min/max ignored |
-| θ2 limits | −150° to 150° placeholder: measure how far the elbow folds before link 2 hits the shoulder pulleys (dead zone ~79 mm radius) |
+| θ2 limits | **0° to 175°**: servo mounted one-sided (0° = straight). Dead zone ~6 mm radius. Check link 2 clears the servo when folded (CAD: ~0.15 mm) |
 | Max joint speed / accel | 90 °/s, 360 °/s² |
 | Max ball speed in sand | 120 mm/s |
-| Controller / link | ESP32-S3, USB serial 115200 |
-| Actuators | **two steppers on STEP/DIR drivers (confirmed)**; steps/rev, microstepping, belt ratios, pins and directions are placeholders in `firmware/zen_arm/config.h` |
+| Controller / link | ESP32 DevKit (the CAD's 28 × 52 mm board; an S3 also works), USB serial 115200 |
+| Actuators | **one stepper on a STEP/DIR driver + MG90S servo (confirmed)**; steps/rev, microstepping, servo calibration, pins and direction are placeholders in `firmware/zen_arm/config.h` |
 | Homing | none (power-up pose = home: θ1 0°, θ2 90°) |
 | Ball under the magnet | no lag or offset modelled |
 
@@ -147,7 +147,7 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 ## Testing
 
-`pytest` runs 185 tests in 1–3 minutes (the GUI tests run the simulated arm in real time), all
+`pytest` runs 197 tests in 1–3 minutes (the GUI tests run the simulated arm in real time), all
 without hardware. `pytest tests/test_kinematics.py tests/test_patterns.py` is the quick subset (~5 s).
 
 | File | Covers |
@@ -157,7 +157,7 @@ without hardware. `pytest tests/test_kinematics.py tests/test_patterns.py` is th
 | `test_patterns.py` | every pattern reachable with even spacing; clipping; θ1 turns; ball speed cap; CSV/SVG import |
 | `test_transport.py` | flow control, E-STOP latch, pause, ack and link timeouts, homing |
 | `test_serial.py` | the real serial byte path over a fake port: split lines, boot noise, unplug, wrong baud |
-| `test_firmware.py` | **the real firmware core** (`zen_core.cpp`, built for the PC) driven through a pipe by the transport and the GUI: protocol, the belt coupling, motor step-rate limits, STOP latch, cumulative θ1, homing with and without a switch, every pattern (needs `pip install ziglang`) |
+| `test_firmware.py` | **the real firmware core** (`zen_core.cpp`, built for the PC) driven through a pipe by the transport and the GUI: both elbow drives (servo and belt-coupled stepper), protocol, step-rate limits, STOP latch, cumulative θ1, homing with and without a switch, every pattern (needs `pip install ziglang`) |
 | `test_responsive.py` | every level maps to a drawing that can run; calm is smooth, busy is angular |
 | `test_gui_*.py` | the real window, offscreen: every pattern, freehand and import previewed and run end to end; manual control; settings; responsive auto mode; homing gate |
 
@@ -175,5 +175,5 @@ Demos (each saves PNGs to `demos\`): `stage1_kinematics.py`, `stage3_manual.py`,
   `SimTransport`, and `FakeArm` (the reference firmware).
 * `config.py`: settings, JSON load/save, unit conversion. `config.json`: your values.
 * `protocol.md`: the wire protocol.
-* `firmware/`: the ESP32-S3 firmware for the 2-stepper arm (`zen_arm/`) and its README.
+* `firmware/`: the ESP32 firmware (`zen_arm/`, MG90S design by default, 2-stepper as an option) and its README.
 * `gui/`: `main_window.py` plus one file per panel. `run.py`: entry point.

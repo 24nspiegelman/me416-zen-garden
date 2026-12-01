@@ -1,15 +1,16 @@
-// zen_arm.ino: ESP32-S3 firmware for the ME416 zen garden arm ("2 stepper" design).
+// zen_arm.ino: ESP32 firmware for the ME416 zen garden arm.
 //
-//   Motor A: stepper -> 1:1 belt -> link 1 (θ1, continuous, cumulative)
-//   Motor B: stepper -> 1:1 belts through the shoulder -> link 2's absolute angle
+//   Motor A: stepper -> link 1 (θ1, continuous, cumulative)
+//   Elbow:   MG90S servo on LEDC PWM (ELBOW_DRIVE 0, default), or motor B stepper
+//            (ELBOW_DRIVE 1 = 2-stepper belt design, 2 = direct)
 //   Link: USB serial, protocol.md v1 (MOVEJ / STOP / CLEAR / HOME / STATUS?, 50 Hz telemetry)
 //
-// Board setup (Arduino IDE): esp32 by Espressif, core 3.x (built against 3.3.12),
-// board "ESP32S3 Dev Module". If you use the native USB port, set
-// "USB CDC On Boot: Enabled" so Serial is the USB port.
+// Board setup (Arduino IDE): esp32 by Espressif, core 3.x (built against 3.3.12).
+// Board "ESP32 Dev Module" for a classic ESP32 DevKit, or "ESP32S3 Dev Module" (on the
+// S3's native USB port set "USB CDC On Boot: Enabled"). The default pins suit both.
 //
-// All hardware numbers live in config.h. The protocol, queue, motion and belt
-// coupling live in zen_core.cpp, which has no Arduino dependencies.
+// All hardware numbers live in config.h. The protocol, queue, motion and the
+// joint-to-actuator mapping live in zen_core.cpp, which has no Arduino dependencies.
 
 #include <Arduino.h>
 #include "soc/gpio_reg.h"
@@ -20,8 +21,10 @@
 
 static_assert(PIN_STEP_A >= 0 && PIN_STEP_A < 32 && PIN_DIR_A >= 0 && PIN_DIR_A < 32,
               "motor A STEP/DIR must be GPIO 0..31");
-static_assert(PIN_STEP_B >= 0 && PIN_STEP_B < 32 && PIN_DIR_B >= 0 && PIN_DIR_B < 32,
+static_assert(ELBOW_DRIVE == 0 || (PIN_STEP_B >= 0 && PIN_STEP_B < 32 && PIN_DIR_B >= 0 && PIN_DIR_B < 32),
               "motor B STEP/DIR must be GPIO 0..31");
+static_assert(ELBOW_DRIVE >= 0 && ELBOW_DRIVE <= 2, "ELBOW_DRIVE must be 0, 1 or 2");
+static const int kMotors = ELBOW_DRIVE == 0 ? 1 : 2;     // the servo design has no motor B
 static_assert(QUEUE_SIZE == ZenCore::kQueue, "QUEUE_SIZE must match ZenCore::kQueue");
 static_assert(CMD_LINE_MAX == ZenCore::kLineMax, "CMD_LINE_MAX must match ZenCore::kLineMax");
 static_assert(1e6 / STEP_ISR_PERIOD_US / 2 >= MAX_STEP_RATE,
@@ -74,8 +77,25 @@ static inline void IRAM_ATTR serviceChannel(Channel& c) {
 static void IRAM_ATTR onStepTimer() {
   portENTER_CRITICAL_ISR(&g_mux);
   serviceChannel(g_ch[0]);
-  serviceChannel(g_ch[1]);
+  if (kMotors > 1) serviceChannel(g_ch[1]);
   portEXIT_CRITICAL_ISR(&g_mux);
+}
+
+// ---------------------------------------------------------------- elbow servo
+static const int kServoFreq = 50;
+static const int kServoBits = 14;
+
+static void servoWriteTheta2(float theta2_deg) {
+#if ELBOW_DRIVE == 0
+  float a = SERVO_DEG_AT_ZERO + SERVO_SIGN * theta2_deg;
+  if (a < 0) a = 0;
+  if (a > SERVO_RANGE_DEG) a = SERVO_RANGE_DEG;
+  float us = SERVO_MIN_US + a / SERVO_RANGE_DEG * (SERVO_MAX_US - SERVO_MIN_US);
+  uint32_t duty = (uint32_t)(us / (1e6f / kServoFreq) * ((1u << kServoBits) - 1) + 0.5f);
+  ledcWrite(PIN_SERVO, duty);
+#else
+  (void)theta2_deg;
+#endif
 }
 
 // ---------------------------------------------------------------- hardware for the core
@@ -103,6 +123,7 @@ struct EspHal : Hal {
     g_ch[m].target += delta;
     portEXIT_CRITICAL(&g_mux);
   }
+  void servoWrite(float theta2_deg) override { servoWriteTheta2(theta2_deg); }
   bool homeSwitch() override {
 #if PIN_HOME_SWITCH >= 0
     return digitalRead(PIN_HOME_SWITCH) == LOW;
@@ -123,14 +144,17 @@ void setup() {
   Serial.setTxBufferSize(4096);           // telemetry + replies never block the motion loop
   Serial.begin(SERIAL_BAUD);
 
-  for (const Channel& c : g_ch) {
-    pinMode(c.step_pin, OUTPUT);
-    pinMode(c.dir_pin, OUTPUT);
-    digitalWrite(c.step_pin, LOW);
-    digitalWrite(c.dir_pin, LOW);
+  for (int i = 0; i < kMotors; ++i) {
+    pinMode(g_ch[i].step_pin, OUTPUT);
+    pinMode(g_ch[i].dir_pin, OUTPUT);
+    digitalWrite(g_ch[i].step_pin, LOW);
+    digitalWrite(g_ch[i].dir_pin, LOW);
   }
   pinMode(PIN_ENABLE, OUTPUT);
-  digitalWrite(PIN_ENABLE, LOW);          // enable both drivers (holding torque keeps the ball)
+  digitalWrite(PIN_ENABLE, LOW);          // enable the driver(s) (holding torque keeps the ball)
+#if ELBOW_DRIVE == 0
+  ledcAttach(PIN_SERVO, kServoFreq, kServoBits);
+#endif
 #if PIN_HOME_SWITCH >= 0
   pinMode(PIN_HOME_SWITCH, INPUT_PULLUP);
 #endif

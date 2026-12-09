@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Zen garden wiring: S3 Super Mini</title>
+<meta name="claude:search" content="Pin-level wiring sheet for a robotic zen garden built on an ESP32-S3 Super Mini: two DRV8825 stepper drivers, two NEMA 17 motors, an LM2596 buck, an I2C LCD, an addressable LED strip and an INMP441 I2S microphone. A white schematic on a steel-grey page, followed by a wire list to tick off, safety checks and the matching pin constants.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: clear bench reference, engineer to engineer
+   IDEA: a printed wiring sheet pinned above the workbench
+   PICTURE: the full pin-level schematic around the tiny Super Mini, white sheet on steel
+   COLOUR and TYPE: steel panel, black ink, wire colours carry meaning; Inter Tight + Inter
+   LAYOUT: title, sheet full width, legend strip, how it works, wire list, checks, pin constants */
+:root{color-scheme:light dark;--bg:light-dark(#d5dbe0,#16191c);--ink:light-dark(#14161a,#eceff1);--mute:light-dark(#4a5560,#a7b0b8);--card:light-dark(#ffffff,#1f2428);--rule:light-dark(#b9c1c8,#2f363c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,52px) max(4vw,16px);max-width:1320px;margin:0 auto}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;font-weight:600;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(30px,4.4vw,46px)}h2{font-size:24px;margin-bottom:14px}
+p{margin:0}.lede{color:var(--mute);max-width:70ch;margin-top:12px}
+pre,.scroll{overflow-x:auto}code{font:14px/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.sheet{background:#fff;border-radius:10px;box-shadow:0 1px 0 var(--rule),0 10px 30px -18px #0006;padding:10px}
+.sheet svg{display:block;width:100%;height:auto;min-width:880px}
+.hint{font-size:13px;color:var(--mute);margin-top:8px}
+.legend{display:flex;flex-wrap:wrap;gap:10px 22px;font-size:14px}.legend span{display:inline-flex;align-items:center;gap:8px;white-space:nowrap}.legend i{width:26px;height:4px;border-radius:2px;display:inline-block}
+.why{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:16px 28px}
+.why article{background:var(--card);border-radius:10px;padding:18px 20px}.why h3{font-size:18px;font-weight:600;margin:0 0 8px}.why p{font-size:15.5px;margin:0 0 8px}.why p:last-child{margin:0}
+table{width:100%;border-collapse:collapse;background:var(--card);border-radius:10px;overflow:hidden}
+th,td{text-align:left;padding:9px 14px;border-bottom:1px solid var(--rule);vertical-align:top}th{font-size:13px;font-weight:600;color:var(--mute)}
+tbody tr:last-child td{border-bottom:0}td.g{white-space:nowrap}.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:8px}
+.grp td{background:light-dark(#eef1f3,#252b30);font-weight:600;font-size:14px}
+.notes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}
+.note{background:var(--card);border-radius:10px;padding:16px 18px;border-top:3px solid var(--c,var(--rule))}.note h3{margin:0 0 6px;font-size:16px;font-weight:600}.note p{color:var(--mute);font-size:15px}
+#cp{position:absolute;right:10px;top:10px;min-height:44px;padding:0 16px;border-radius:8px;border:1px solid var(--rule);background:var(--card);color:var(--ink);font:500 14px Inter,sans-serif;cursor:pointer}
+#cp:focus-visible{outline:2px solid #1c7ed6;outline-offset:2px}
+@media(min-width:920px){.swipe{display:none}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mute)}.stack td:empty{display:none}}
+</style><script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script></head><body>
+<header class="band" style="padding-bottom:18px">
+<h1>Robotic zen garden: wiring for the ESP32-S3 Super Mini</h1>
+<p class="lede">Every connection for the Super Mini, two DRV8825 drivers, two NEMA 17 steppers, the LM2596 buck, the I2C LCD, the LED strip and the INMP441 microphone. Everything uses the board's 18 side pins, so the pads underneath stay unsoldered. Power is drawn as named tags: every tag with the same name is the same wire.</p>
+</header>
+<section class="band" style="padding-top:0">
+<figure style="margin:0"><div class="scroll sheet"><svg id="sch" viewBox="0 0 1360 1060" role="img" aria-label="Wiring diagram: a 12 V adapter feeds an LM2596 buck and two DRV8825 drivers. The ESP32-S3 Super Mini drives both drivers from GPIO 1, 2, 4, 5 and 6, the INMP441 mic from GPIO 13, 12 and 11, the LED strip from GPIO 10 and the I2C LCD from GPIO 9 and 8. Each driver runs one NEMA 17." xmlns="http://www.w3.org/2000/svg" font-family="Inter, Arial, sans-serif"></svg></div>
+<figcaption class="hint">The Super Mini is drawn from its component side, with USB-C at the top. Header order differs between batches, so match each wire to the label printed beside the pin, not to its position. <span class="swipe">Swipe sideways to see the whole sheet.</span></figcaption></figure>
+</section>
+<section class="band" style="padding-top:0">
+<div class="legend" aria-label="Wire colour legend" id="lg"></div>
+</section>
+<section class="band" style="padding-top:8px">
+<h2>What changed from the DevKitC sheet, and why</h2>
+<div class="why">
+<article><h3>Only 18 pins to work with</h3>
+<p>The Super Mini's side headers carry 5V, GND, 3V3, TX (GPIO 43), RX (GPIO 44) and GPIO 1–13. Everything here uses those, so no wire goes to a pad on the underside.</p>
+<p>The motor pins sit on the TX/RX side and the mic, LED and LCD pins sit on the 3V3 side, so each header serves one group. GPIO 3 is a strapping pin and stays empty. GPIO 7 is spare and is the natural pin for a θ1 home switch.</p></article>
+<article><h3>Motors: GPIO 1, 2, 4, 5 and 6</h3>
+<p>Driver A (base arm, θ1): DIR on GPIO 1 and STEP on GPIO 2. Driver B (second link): DIR on GPIO 4 and STEP on GPIO 5. EN for both drivers is on GPIO 6. A 10 kΩ pull-up to 3V3 holds EN high (motors off) while the S3 boots.</p>
+<p>The firmware sends step pulses from a 40 kHz timer interrupt, so any of these pins can step at full speed.</p></article>
+<article><h3>Mic, LEDs and LCD: GPIO 8–13</h3>
+<p>The INMP441 sits in line with the 3V3 pin. VDD, SCK (GPIO 13), WS (GPIO 12) and SD (GPIO 11) run straight across. L/R goes to ground, so the mic sends on the left channel, which is the channel the firmware reads.</p>
+<p>LED data comes from GPIO 10 through a 330 Ω resistor. The LCD uses GPIO 8 (SDA) and 9 (SCL), the S3's default I2C pins, so a plain <code>Wire.begin()</code> finds it.</p></article>
+<article><h3>What the board itself uses</h3>
+<p>Most Super Minis carry an ESP32-S3FH4R2: 4 MB flash and 2 MB PSRAM inside the chip. GPIO 26–32 run that memory and aren't brought out.</p>
+<p>The onboard LED is on GPIO 48 (a back pad). USB-C goes to the S3's own USB pins (19/20), which is why the Arduino IDE needs USB CDC On Boot set to Enabled before the Serial Monitor shows anything.</p></article>
+</div>
+</section>
+<section class="band" style="padding-top:8px">
+<h2>Wire list</h2>
+<p class="lede" style="margin:-6px 0 16px">Pins are named by the labels printed on the Super Mini. Tick off each wire as you go.</p>
+<table class="stack"><thead><tr><th>From</th><th>To</th><th>Signal</th><th>Note</th></tr></thead><tbody id="wl"></tbody></table>
+</section>
+<section class="band" style="padding-top:8px">
+<h2>Before you power it up</h2>
+<div class="notes" id="notes"></div>
+</section>
+<section class="band" style="padding-top:8px">
+<h2>Pin constants (firmware <code>config.h</code>)</h2>
+<div style="position:relative"><button id="cp" type="button">Copy</button>
+<pre id="code" style="background:var(--card);border-radius:10px;padding:18px 20px;margin:0"><code>// ESP32-S3 Super Mini pin map (zen_arm/config.h)
+#define PIN_DIR_A      1   // -> driver A DIR  (base arm, θ1)
+#define PIN_STEP_A     2   // -> driver A STEP
+#define PIN_DIR_B      4   // -> driver B DIR  (second link)
+#define PIN_STEP_B     5   // -> driver B STEP
+#define PIN_ENABLE     6   // -> EN on both drivers (LOW = on), 10k pull-up to 3V3
+#define PIN_LED       10   // -> 330 ohm -> strip DIN
+#define PIN_MIC_SCK   13   // -> mic SCK (I2S bit clock)
+#define PIN_MIC_WS    12   // -> mic WS  (I2S word select)
+#define PIN_MIC_SD    11   // &lt;- mic SD  (I2S data in)
+#define MIC_TYPE       2   // INMP441, left channel
+#define MICROSTEPS    16   // DRV8825 with M2 high
+// I2C LCD: SDA 8, SCL 9 (Wire.begin()). Spare: GPIO 7 (home switch), 3 (strapping), TX 43, RX 44.</code></pre></div>
+</section>
+<footer class="band" style="padding-top:0;font-size:13px;color:var(--mute)">ME416 zen garden · adapted from the team's DevKitC-1 sheet for the ESP32-S3 Super Mini.</footer>
+<script>{
+const C={v12:'#d62828',gnd:'#1b1b1b',v5:'#f08c00',v33:'#b08900',step:'#1c7ed6',dir:'#7048e8',en:'#0b8a7a',sda:'#2b9348',scl:'#0c8599',din:'#d6336c',sck:'#9c36b5',ws:'#3b5bdb',sd:'#e8590c',mbk:'#212529',mgn:'#2f9e44',mrd:'#e03131',mbu:'#1971c2'};
+const P=[];
+const W=(pts,c,w=2.4)=>P.push(`<path d="M${pts.map(p=>p.join(' ')).join(' L')}" fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" stroke-linecap="round"/>`);
+const dot=(x,y,c)=>P.push(`<circle cx="${x}" cy="${y}" r="4.2" fill="${c}"/>`);
+const pin=(x,y,on=true)=>P.push(`<circle cx="${x}" cy="${y}" r="4.5" fill="${on?'#e0b84a':'#8d949c'}" stroke="#7a5c12" stroke-width="1"/>`);
+const T=(x,y,s,o={})=>P.push(`<text x="${x}" y="${y}" font-size="${o.s||11}" fill="${o.c||'#1b1b1b'}" text-anchor="${o.a||'middle'}" font-weight="${o.w||400}">${s}</text>`);
+const R=(x,y,w,h,f,st,rx=6)=>P.push(`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${f}" stroke="${st}" stroke-width="1.5"/>`);
+const gnd=(x,y)=>P.push(`<path d="M${x} ${y}v10M${x-9} ${y+10}h18M${x-5.5} ${y+15}h11M${x-2} ${y+20}h4" stroke="#1b1b1b" stroke-width="2" fill="none"/>`);
+const tag=(x,y,s,c,d)=>{const w=s.length*6.6+16;let rx=x,ry=y-9;if(d==='l')rx=x-w;if(d==='u'){rx=x-w/2;ry=y-18}if(d==='d'){rx=x-w/2;ry=y}
+  P.push(`<rect x="${rx}" y="${ry}" width="${w}" height="18" rx="9" fill="${c}"/><text x="${rx+w/2}" y="${ry+12.5}" font-size="10.5" fill="#fff" text-anchor="middle" font-weight="700">${s}</text>`)};
+const res=(x,y,v)=>{if(v){P.push(`<rect x="${x-6}" y="${y}" width="12" height="28" rx="2" fill="#f3e6c8" stroke="#5a4a2a" stroke-width="1.2"/>`);for(const k of[7,14,21])P.push(`<line x1="${x-6}" y1="${y+k}" x2="${x+6}" y2="${y+k}" stroke="#8a5a2a" stroke-width="2"/>`)}
+  else{P.push(`<rect x="${x}" y="${y-6}" width="32" height="12" rx="2" fill="#f3e6c8" stroke="#5a4a2a" stroke-width="1.2"/>`);for(const k of[8,14,20])P.push(`<line x1="${x+k}" y1="${y-6}" x2="${x+k}" y2="${y+6}" stroke="#8a5a2a" stroke-width="2"/>`)}};
+P.push('<defs><pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="0.9" fill="#d9dde2"/></pattern></defs><rect width="1360" height="1060" fill="#fff"/><rect width="1360" height="1060" fill="url(#grid)"/>');
+
+/* power */
+W([[190,75],[330,75]],C.v12);W([[190,120],[330,120]],C.gnd);
+dot(250,75,C.v12);W([[250,75],[250,200]],C.v12);tag(250,200,'12 V',C.v12,'d');T(250,236,'to VMOT on both drivers',{c:'#495057'});
+dot(285,120,C.gnd);W([[285,120],[285,150]],C.gnd);gnd(285,150);
+R(30,40,160,110,'#e9ecef','#2b2b2b');T(110,78,'12 V DC adapter',{s:14,w:600});T(110,97,'5 A or more',{s:12,c:'#495057'});T(110,116,'barrel jack',{s:12,c:'#495057'});
+T(178,79,'+',{a:'end',s:13,c:C.v12,w:700});T(178,124,'−',{a:'end',s:15,w:700});pin(190,75);pin(190,120);
+R(330,40,180,135,'#1c4f9c','#0f2f63');P.push('<circle cx="420" cy="72" r="13" fill="#adb5bd" stroke="#495057"/><circle cx="420" cy="72" r="6" fill="#495057"/>');
+T(420,100,'LM2596 buck',{s:14,c:'#fff',w:600});T(420,160,'set OUT to 5.0 V first',{c:'#dbe4ff'});
+T(342,79,'IN+',{a:'start',c:'#fff'});T(342,124,'IN−',{a:'start',c:'#fff'});T(498,79,'OUT+',{a:'end',c:'#fff'});T(498,124,'OUT−',{a:'end',c:'#fff'});
+for(const[x,y]of[[330,75],[330,120],[510,75],[510,120]])pin(x,y);
+W([[510,75],[550,75]],C.v5);tag(550,75,'5 V',C.v5,'r');T(598,79,'to Super Mini 5V, LCD VCC, LED strip 5V',{a:'start',c:'#495057'});
+W([[510,120],[540,120]],C.gnd);gnd(540,120);
+
+/* Super Mini */
+const L=[['TX',0],['RX',0],['1',1],['2',1],['3',0],['4',1],['5',1],['6',1],['7',0]];
+const Rt=[['5V',1],['G',1],['3V3',1],['13',1],['12',1],['11',1],['10',1],['9',1],['8',1]];
+const py=i=>400+36*i;
+/* left: motors */
+W([[600,472],[164,472],[164,800]],C.dir);W([[600,508],[190,508],[190,800]],C.step);
+W([[600,580],[414,580],[414,800]],C.dir);W([[600,616],[440,616],[440,800]],C.step);
+W([[600,652],[585,652],[585,750]],C.en);W([[346,800],[346,750],[596,750],[596,800]],C.en);dot(585,750,C.en);
+dot(560,750,C.en);W([[560,750],[560,690]],C.en);res(560,704,true);tag(560,690,'3V3',C.v33,'u');T(548,722,'10 kΩ',{a:'end',w:600});
+/* right: power, mic, LED, LCD */
+W([[800,400],[830,400]],C.v5);tag(830,400,'5 V',C.v5,'r');T(880,404,'from buck OUT+',{a:'start',c:'#495057'});
+W([[800,436],[830,436]],C.gnd);gnd(830,436);
+W([[800,472],[900,472]],C.v33);dot(870,472,C.v33);W([[870,472],[870,455]],C.v33);tag(870,455,'3V3',C.v33,'u');
+W([[800,508],[900,508]],C.sck);W([[800,544],[900,544]],C.ws);W([[800,580],[900,580]],C.sd);
+W([[800,616],[930,616]],C.din);res(836,616,false);T(852,606,'330 Ω');
+W([[800,652],[930,652]],C.scl);W([[800,688],[930,688]],C.sda);
+R(600,360,200,360,'#1d3557','#0b1a2e',12);R(665,344,70,26,'#adb5bd','#495057',8);T(700,336,'USB-C',{c:'#495057'});
+T(700,532,'ESP32-S3',{s:15,c:'#fff',w:700});T(700,551,'Super Mini',{s:13,c:'#dbe4ff',w:600});T(700,572,'GPIO labels as',{s:10,c:'#b6c2d9'});T(700,585,'printed on the board',{s:10,c:'#b6c2d9'});
+L.forEach(([n,on],i)=>{pin(600,py(i),on);T(614,py(i)+4,n,{a:'start',c:'#fff',s:11})});
+Rt.forEach(([n,on],i)=>{pin(800,py(i),on);T(786,py(i)+4,n,{a:'end',c:'#fff',s:11})});
+/* mic */
+R(900,450,170,150,'#3b2a6b','#1e1238');
+[['VDD',472],['SCK',508],['WS',544],['SD',580]].forEach(([n,y])=>{pin(900,y);T(912,y+4,n,{a:'start',c:'#f3f0ff',s:9.5})});
+[['GND',490],['L/R',530]].forEach(([n,y])=>{W([[1070,y],[1100,y]],C.gnd);gnd(1100,y);pin(1070,y);T(1058,y+4,n,{a:'end',c:'#f3f0ff',s:9.5})});
+T(985,516,'INMP441',{s:12,c:'#fff',w:600});T(985,534,'I2S mic',{s:10,c:'#c5b8f0'});T(985,550,'3.3 V only',{s:10,c:'#c5b8f0'});
+/* LED strip */
+R(930,604,300,30,'#f1f3f5','#495057',4);pin(930,616);T(942,620,'DIN',{a:'start',s:10,c:'#343a40'});
+for(let k=0;k<4;k++)P.push(`<rect x="${985+26*k}" y="610" width="18" height="18" rx="2" fill="#fff" stroke="#868e96"/><circle cx="${994+26*k}" cy="619" r="4" fill="#ffd43b"/>`);
+T(1094,623,'LED strip, 5 V',{a:'start',s:10,c:'#343a40'});
+W([[1230,612],[1250,612]],C.v5);tag(1250,612,'5 V',C.v5,'r');W([[1230,628],[1310,628]],C.gnd);gnd(1310,628);pin(1230,612);pin(1230,628);
+/* LCD */
+R(930,640,300,130,'#1f6f3f','#0b3d20');R(1012,660,200,64,'#7fc45a','#2b5d1a',3);
+T(1112,688,'16×2 I2C LCD',{s:13,c:'#1d3b10',w:600});T(1112,706,'PCF8574 backpack',{c:'#1d3b10'});T(1112,752,'address 0x27 or 0x3F',{c:'#d3f9d8'});
+W([[930,724],[900,724]],C.v5);tag(900,724,'5 V',C.v5,'l');W([[930,752],[905,752]],C.gnd);gnd(905,752);
+[['SCL',652],['SDA',688],['VCC',724],['GND',752]].forEach(([n,y])=>{pin(930,y);T(942,y+4,n,{a:'start',c:'#fff',s:10})});
+/* drivers and motors */
+const drv=(x0,name,sub,lab)=>{
+  W([[x0+66,800],[x0+66,785],[x0+118,785],[x0+118,800]],C.v33);W([[x0+92,800],[x0+92,785]],C.v33);dot(x0+92,785,C.v33);tag(x0+92,785,'3V3',C.v33,'u');
+  W([[x0+14,910],[x0+14,922]],C.gnd);gnd(x0+14,922);W([[x0+170,910],[x0+170,922]],C.gnd);gnd(x0+170,922);
+  W([[x0+196,910],[x0+196,940],[x0+206,940]],C.v12);tag(x0+206,940,'12 V',C.v12,'r');
+  [[66,C.mgn],[92,C.mbk],[118,C.mrd],[144,C.mbu]].forEach(([dx,c])=>W([[x0+dx,910],[x0+dx,985]],c,3));
+  R(x0,800,210,110,'#2e1f5e','#140b33');
+  T(x0+105,845,'DRV8825',{s:14,c:'#fff',w:600});T(x0+105,861,sub,{c:'#d0c6ff'});T(x0+105,876,'M2 high = 1/16 step',{s:9.5,c:'#a99be0'});
+  ['DIR','STEP','SLP','RST','M2','M1','M0','EN'].forEach((n,k)=>{pin(x0+14+26*k,800,k<5||k===7);T(x0+14+26*k,816,n,{s:9,c:'#fff'})});
+  ['GND','FLT','A2','A1','B1','B2','GND','VMOT'].forEach((n,k)=>{pin(x0+14+26*k,910,k!==1);T(x0+14+26*k,899,n,{s:9,c:'#fff'})});
+  R(x0+50,985,110,62,'#ced4da','#495057',10);
+  [['GN',66,C.mgn],['BK',92,C.mbk],['RD',118,C.mrd],['BU',144,C.mbu]].forEach(([n,dx,c])=>T(x0+dx,998,n,{s:9,c,w:700}));
+  T(x0+105,1016,'NEMA 17',{s:11,c:'#212529',w:600});T(x0+105,1033,lab,{s:10,c:'#343a40'});};
+drv(150,'A','arm A · base (θ1)','arm A');drv(400,'B','arm B · second link','arm B');
+/* legend box */
+R(700,860,600,170,'#fff','#343a40',2);P.push('<line x1="700" y1="905" x2="1300" y2="905" stroke="#343a40"/>');
+T(716,890,'Robotic zen garden: wiring (ESP32-S3 Super Mini)',{a:'start',s:15,w:700});
+['Tags with the same name (12 V, 5 V, 3V3) are one wire.','Dot = joined. Crossing with no dot = not joined.','Every ground symbol joins the GND bus. Grey pin = leave empty.','100 µF across VMOT and GND at each driver; 1000 µF at the LED strip.','Spare: GPIO 7 (home switch). Empty: GPIO 3, TX, RX, FAULT, M0, M1.']
+  .forEach((s,i)=>T(716,930+21*i,s,{a:'start',s:12,c:'#343a40'}));
+document.getElementById('sch').innerHTML=P.join('');
+
+const names={v12:'12 V',gnd:'Ground',v5:'5 V',v33:'3.3 V',step:'STEP',dir:'DIR',en:'Enable',sda:'I2C data',scl:'I2C clock',din:'LED data',sck:'I2S clock',ws:'I2S word select',sd:'I2S data',mbk:'Motor black',mgn:'Motor green',mrd:'Motor red',mbu:'Motor blue'};
+document.getElementById('lg').innerHTML=Object.keys(names).map(k=>`<span><i style="background:${C[k]}"></i>${names[k]}</span>`).join('');
+const rows=[
+['Power'],
+['Adapter +','12 V bus and buck IN+','v12','Optional: 5 A inline fuse on this wire'],
+['Adapter −','GND bus and buck IN−','gnd',''],
+['Buck OUT+','Super Mini 5V, LCD VCC, LED strip 5V','v5','Set to 5.0 V before connecting anything'],
+['Buck OUT−','GND bus','gnd',''],
+['12 V bus','VMOT on driver A and driver B','v12','20–22 AWG'],
+['GND bus','GND beside VMOT on both drivers','gnd','20–22 AWG'],
+['100 µF capacitor (×2)','Across VMOT (+ leg) and GND, one per driver','v12','Mount right at each driver'],
+['Super Mini, motor side'],
+['GPIO 1','Driver A DIR','dir',''],
+['GPIO 2','Driver A STEP','step',''],
+['GPIO 4','Driver B DIR','dir',''],
+['GPIO 5','Driver B STEP','step',''],
+['GPIO 6','EN on driver A and driver B','en','10 kΩ from EN to 3V3 keeps motors off during boot'],
+['GPIO 3, 7, TX, RX','Nothing','gnd','GPIO 7 is the spare for a home switch; GPIO 3 is a strapping pin'],
+['Super Mini, 3V3 side'],
+['5V','Buck OUT+','v5','Power in. Unplug USB-C while the buck powers it, or add a diode'],
+['G','GND bus','gnd',''],
+['3V3','Mic VDD; SLP, RST and M2 on both drivers; the 10 kΩ pull-up','v33','Logic level only, a few mA'],
+['GPIO 13','Mic SCK','sck',''],
+['GPIO 12','Mic WS','ws',''],
+['GPIO 11','Mic SD','sd','Data comes from the mic into the S3'],
+['GPIO 10','330 Ω, then LED strip DIN','din','Resistor near the Super Mini'],
+['GPIO 9','LCD SCL','scl',''],
+['GPIO 8','LCD SDA','sda',''],
+['Drivers and motors'],
+['Driver M0, M1, FAULT','Nothing','gnd','M0/M1 pulled low on the chip; FAULT not used'],
+['Driver A1','Motor black wire','mbk','Coil A, with green'],
+['Driver A2','Motor green wire','mgn','Swap black and green to reverse direction'],
+['Driver B1','Motor red wire','mrd','Coil B, with blue'],
+['Driver B2','Motor blue wire','mbu','Same on both drivers'],
+['LCD, LEDs and mic'],
+['LCD GND, LED strip GND','GND bus','gnd',''],
+['1000 µF capacitor','Across LED 5V (+ leg) and LED GND (− stripe)','v5','At the strip end, observe polarity'],
+['Mic GND, Mic L/R','GND bus','gnd','L/R low = left channel, which the firmware reads']
+];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+document.getElementById('wl').innerHTML=rows.map(r=>r.length===1?`<tr class="grp"><td colspan="4">${esc(r[0])}</td></tr>`:`<tr><td class="g">${esc(r[0])}</td><td>${esc(r[1])}</td><td class="g"><span class="sw" style="background:${C[r[2]]}"></span>${esc(names[r[2]])}</td><td>${esc(r[3])}</td></tr>`).join('');
+const notes=[
+['#f08c00','Set the buck first','Power the LM2596 from 12 V with nothing on its output. Turn the brass screw until a multimeter reads 5.0 V at OUT+, then wire the Super Mini, LCD and LEDs.'],
+['#d62828','Never unplug a motor while powered','Disconnecting a stepper with 12 V on can destroy a DRV8825 instantly. Switch off at the adapter before touching motor wires.'],
+['#1c7ed6','Set the current limit','On the DRV8825 the current limit is VREF × 2. For about 1 A, turn the pot until VREF reads 0.50 V between the pot and GND. Past 1.5 A, add a heatsink.'],
+['#3b5bdb','Uploading to the Super Mini','Board: ESP32S3 Dev Module. USB CDC On Boot: Enabled, or the Serial Monitor stays blank. PSRAM: QSPI PSRAM (not OPI). To force download mode, hold BOOT and tap RST.'],
+['#9c36b5','Microphone voltage','The INMP441 runs on 3.3 V and is damaged by 5 V, so its VDD goes to the 3V3 pin, never to the buck.'],
+['#d6336c','LED strip power','The firmware caps brightness at 50%. A cheap LM2596 manages about 2 A; for more than about 25 LEDs at full white, give the strip its own 5 V supply.'],
+['#0c8599','LCD','The backpack pulls SDA and SCL up to 5 V, above the S3\'s 3.3 V. It usually works; a BSS138 level shifter is the safe fix. The firmware does not drive the LCD yet.'],
+['#0b8a7a','One ground','Every ground symbol is one connection. Run motor current through terminal blocks, not through the Super Mini or breadboard rails.']
+];
+document.getElementById('notes').innerHTML=notes.map(n=>`<div class="note" style="--c:${n[0]}"><h3>${esc(n[1])}</h3><p>${esc(n[2])}</p></div>`).join('');
+const b=document.getElementById('cp');b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(document.getElementById('code').innerText);b.textContent='Copied'}catch(e){b.textContent='Select and copy'}setTimeout(()=>b.textContent='Copy',1800)});
+}</script>
+</body></html>

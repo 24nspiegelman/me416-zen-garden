@@ -122,6 +122,14 @@ unless you tick *Show telemetry*, but it is always included when you press **Sav
 
 ## Hardware assumptions (placeholders unless marked; all in `config.json`)
 
+> **Team spec hardware (current):** ESP32-S3 Super Mini, two NEMA 17 on DRV8825 drivers at 1/16
+> step (belt drive, both motors in the base), 6 in links, 5–15 RPM motor limits, LED strip, 16×2
+> I2C LCD, INMP441 mic, no home switch (calibrate by jogging after each power-up). The firmware
+> and the Still web page are set up for it; see `firmware/README.md` for the pin map and limits.
+> The table below and `config.json` still describe the earlier MG90S arm that the desktop GUI
+> was built around: update them in the Settings tab before driving the new arm from the GUI.
+
+
 | Item | Value |
 |---|---|
 | Design | **MG90S arm (confirmed)**: NEMA 17 at the table centre driving link 1 directly; MG90S servo on link 1 for the elbow; a 3-wire slip ring at the shoulder. (The 2-stepper belt design is still supported in firmware: `ELBOW_DRIVE 1`.) |

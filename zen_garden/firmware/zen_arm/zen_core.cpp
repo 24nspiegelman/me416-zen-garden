@@ -26,6 +26,10 @@ CoreConfig defaultCoreConfig() {
   c.homing_speed = HOMING_SPEED_DEG_S;
   c.home_search_max = HOME_SEARCH_MAX_DEG;
   c.telemetry_hz = TELEMETRY_HZ;
+  c.require_calibration = REQUIRE_CALIBRATION != 0;
+  c.cal_t1 = CAL_THETA1_DEG;
+  c.cal_t2 = CAL_THETA2_DEG;
+  c.jog_max = JOG_MAX_DEG;
   return c;
 }
 
@@ -90,7 +94,9 @@ double ZenCore::theta2() const {
 // ---------------------------------------------------------------- core
 
 ZenCore::ZenCore(Hal& hal, const CoreConfig& cfg) : hal_(hal), cfg_(cfg) {
-  homed_ = !cfg_.has_home_switch;
+  // A switch finds the position by homing; without one it's assumed known only when
+  // calibration isn't required.
+  homed_ = !cfg_.has_home_switch && !cfg_.require_calibration;
 }
 
 void ZenCore::reply(const char* fmt, ...) {
@@ -170,6 +176,8 @@ void ZenCore::handleLine(char* line) {
   else if (ieq(cmd, "CLEAR")) { latched_ = false; reply("OK CLEAR"); }
   else if (ieq(cmd, "HOME")) cmdHome();
   else if (ieq(cmd, "STATUS?")) cmdStatus();
+  else if (ieq(cmd, "JOG")) cmdJog(p);
+  else if (ieq(cmd, "CAL")) cmdCal();
   else if (ieq(cmd, "MOTORS?")) {                    // bring-up diagnostic (debug line)
     if (elbowIsServo())
       reply("# MOTORS A %ld SERVO %.2f", (long)hal_.stepperPosition(0), cmd_t2_);
@@ -208,6 +216,7 @@ void ZenCore::cmdStop() {
   active_ = false;
   mode_ = IDLE;
   home_stage_ = H_NONE;
+  jogging_ = false;
   hal_.stepperHold();
   commandFromMotors();           // continue from where the motors really are
   latched_ = true;
@@ -221,6 +230,7 @@ void ZenCore::cmdStatus() {
 
 void ZenCore::cmdHome() {
   if (latched_) { reply("ERR HOME stopped"); return; }
+  if (!homed_ && !cfg_.has_home_switch) { reply("ERR HOME not_calibrated"); return; }
   count_ = 0;
   active_ = false;
   mode_ = HOMING;
@@ -228,6 +238,39 @@ void ZenCore::cmdHome() {
   // 1) set the elbow to its home angle, θ1 still
   home_stage_ = H_ELBOW;
   beginSegment(cmd_t1_, cfg_.home_t2, cfg_.homing_speed, now_us_);
+}
+
+// JOG <dθ1> <dθ2>: a relative move in joint degrees at homing speed. Allowed before the
+// position is known (that's what it's for), so θ2's limits are checked only once it is.
+void ZenCore::cmdJog(char* args) {
+  double d1, d2;
+  bool ok = parseDouble(nextTok(&args), &d1) && parseDouble(nextTok(&args), &d2) && nextTok(&args) == nullptr;
+  if (!ok) { reply("ERR JOG parse"); return; }
+  if (latched_) { reply("ERR JOG stopped"); return; }
+  if (mode_ != IDLE || active_ || count_) { reply("ERR JOG busy"); return; }
+  if (fabs(d1) > cfg_.jog_max || fabs(d2) > cfg_.jog_max) { reply("ERR JOG too_far"); return; }
+  double t2 = cmd_t2_ + d2;
+  if (homed_ && (t2 < cfg_.theta2_min - 1e-6 || t2 > cfg_.theta2_max + 1e-6)) { reply("ERR JOG limit"); return; }
+  reply("OK JOG");
+  mode_ = MOVING;
+  jogging_ = true;
+  active_is_move_ = false;
+  beginSegment(cmd_t1_ + d1, t2, cfg_.homing_speed, now_us_);
+}
+
+// CAL: the arm is now at the calibration pose. Re-zeroes both joints without moving.
+void ZenCore::cmdCal() {
+  if (latched_) { reply("ERR CAL stopped"); return; }
+  if (mode_ != IDLE || active_ || count_) { reply("ERR CAL busy"); return; }
+  int32_t a0, b0, a1, b1;
+  motorTargets(cmd_t1_, cmd_t2_, &a0, &b0);
+  motorTargets(cfg_.cal_t1, cfg_.cal_t2, &a1, &b1);
+  hal_.stepperShift(0, a1 - a0);
+  if (!elbowIsServo()) hal_.stepperShift(1, b1 - b0);
+  cmd_t1_ = cfg_.cal_t1;
+  cmd_t2_ = cfg_.cal_t2;
+  homed_ = true;
+  reply("CALIBRATED");
 }
 
 void ZenCore::finishHoming() {
@@ -318,7 +361,8 @@ void ZenCore::tick(uint32_t now_us) {
           finishHoming();
         }
       } else {
-        if (active_is_move_) reply("DONE %lu", (unsigned long)active_seq_);
+        if (jogging_) { jogging_ = false; reply("JOGGED"); }
+        else if (active_is_move_) reply("DONE %lu", (unsigned long)active_seq_);
         active_is_move_ = false;
         // carry on from the exact end time, so a chain of short segments has no gaps
         if (!startNext(end_us)) mode_ = IDLE;

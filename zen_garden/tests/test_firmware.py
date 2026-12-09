@@ -40,6 +40,9 @@ def fw_exe():
     if not EXE.exists() or EXE.stat().st_mtime < newest:
         EXE.parent.mkdir(exist_ok=True)
         r = subprocess.run([sys.executable, "-m", "ziglang", "c++", "-std=c++17", "-O2", "-Wall", "-Wextra",
+                            # position assumed known at power-up (the GUI protocol tests expect
+                            # READY then motion); calibration is tested in firmware/host/web_test.cpp
+                            "-DREQUIRE_CALIBRATION=0", "-DELBOW_DRIVE=0",   # the servo design these tests describe
                             f"-I{FW / 'zen_arm'}", *map(str, SOURCES), "-o", str(EXE)],
                            capture_output=True, text=True, timeout=600)
         assert r.returncode == 0, r.stderr

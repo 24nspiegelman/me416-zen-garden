@@ -1,104 +1,130 @@
 // config.h: every hardware number for the zen garden arm firmware.
 //
-// Default hardware: the MG90S design (Onshape "Zen_Garden_Stepper_MG90S_Complete parts"):
-//   θ1: NEMA 17 at the table centre, link 1 straight on its shaft (direct drive),
-//       one STEP/DIR driver (A4988 / DRV8825 / TMC2209 in STEP/DIR mode).
-//       A 3-wire slip ring at the shoulder carries the servo wires, so θ1 turns
-//       forever (cumulative, never wrapped).
-//   θ2: MG90S micro servo on link 1, mounted one-sided: 0° = arm straight,
-//       175° = folded. L1 = L2 = 70 mm.
+// Hardware (team spec "Robotic Zen Garden: Hardware and Software Integration"):
+//   ESP32-S3 Super Mini; two NEMA 17 on DRV8825 drivers at 1/16 step (M0, M1 = GND, M2 = 3V3);
+//   a belt-driven two-link arm, links nominally 6 in; 5 V addressable LED strip (NeoPixel,
+//   GRB 800 kHz); 16×2 I2C LCD (PCF8574 backpack, 0x27); INMP441 I2S microphone (L/R = GND).
+//   12 V to the drivers, a buck to 5 V for the ESP32, LEDs and LCD, one common ground.
 //
-// The "2 stepper" belt design is still supported: set ELBOW_DRIVE to 1 and fill in
-// the motor B section.
+// The GPIO assignments below were tested together on the real hardware: keep them.
 //
 // Values marked PLACEHOLDER are guesses. Measure the hardware and fix them before
-// powering the motors. Keep THETA2 limits and the HOME pose equal to the GUI's
-// Settings tab (config.json).
+// powering the motors. Keep THETA2 limits and the poses equal to the GUI's Settings tab
+// (config.json).
 //
-// Pins below are for the ESP32-S3 Super Mini (ESP32-S3FH4R2). Its side headers carry 5V, GND, 3V3,
-// TX 43, RX 44 and GPIO 1–13; everything here uses those. Avoid GPIO 3 (strapping) and 48 (onboard
-// LED, back pad). Arduino IDE: board "ESP32S3 Dev Module", USB CDC On Boot: Enabled.
+// Arduino IDE: board "ESP32S3 Dev Module", USB CDC On Boot: Enabled.
 #pragma once
 
 // ---------------------------------------------------------------- elbow drive
-// 0 = servo (MG90S design), 1 = stepper on the base through belts (2-stepper design,
-// B = θ1 + θ2), 2 = stepper driving the elbow joint directly (B = θ2).
+// 0 = servo (old MG90S design), 1 = stepper on the base through belts (B = θ1 + θ2),
+// 2 = stepper driving the elbow joint directly (B = θ2).
+// The belt arm in the CAD has both motors in the base, so turning link 1 also carries the
+// elbow belt round: motor 2 must follow θ1 + θ2. PLACEHOLDER: check on the real arm by turning
+// motor 1 alone: if link 2 keeps its direction in space, it's 1; if it swings with link 1, it's 2.
 #ifndef ELBOW_DRIVE                 // (can also be set from the compiler command line)
 #define ELBOW_DRIVE         1
 #endif
 
-// ---------------------------------------------------------------- pins
-// Super Mini wiring sheet (firmware/wiring_supermini.html; 2× DRV8825 at 1/16 step).
-// One header: TX, RX, 1–7 (motors). Other header: 5V, GND, 3V3, 13–8 (mic, LED, LCD).
-#define PIN_STEP_A          2    // driver A STEP (base arm, θ1)
-#define PIN_DIR_A           1    // driver A DIR
-#define PIN_ENABLE          6    // EN on both drivers (active LOW), 10 kΩ pull-up to 3V3
-#define PIN_SERVO           7    // MG90S signal (ELBOW_DRIVE 0 only; not wired in the 2-stepper build)
-#define PIN_STEP_B          5    // driver B STEP (second link)
-#define PIN_DIR_B           4    // driver B DIR
-#define PIN_HOME_SWITCH    -1    // -1 = no θ1 home switch. Else a GPIO (spare: 7), switch to GND, INPUT_PULLUP.
+// ---------------------------------------------------------------- pins (tested, do not change)
+#define PIN_STEP_A          4    // motor 1 (base, θ1) STEP
+#define PIN_DIR_A           5    // motor 1 DIR
+#define PIN_STEP_B          6    // motor 2 (elbow) STEP
+#define PIN_DIR_B           7    // motor 2 DIR
+#define PIN_LED             8    // LED strip data (through 470 Ω)
+#define PIN_LCD_SDA         9    // LCD I2C data
+#define PIN_LCD_SCL        10    // LCD I2C clock
+#define PIN_MIC_SD         11    // INMP441 SD (data, mic -> S3)
+#define PIN_MIC_SCK        12    // INMP441 SCK (bit clock)
+#define PIN_MIC_WS         13    // INMP441 WS (word select)
+#define PIN_ENABLE         -1    // driver EN: not wired (drivers always on). A GPIO here = EN, active LOW.
+#define PIN_HOME_SWITCH    -1    // -1 = no θ1 home switch (manual calibration instead)
+#define PIN_SERVO          -1    // ELBOW_DRIVE 0 only
 
-// ---------------------------------------------------------------- motor A (θ1)
-#define STEPS_PER_REV       200     // PLACEHOLDER 1.8° motor
-#define MICROSTEPS          16      // PLACEHOLDER, match the driver's MS pins
-#define BELT_RATIO_A        1.0     // MG90S design: link 1 sits on the shaft, so 1.0
+// ---------------------------------------------------------------- motors
+#define STEPS_PER_REV       200     // 1.8° NEMA 17
+#define MICROSTEPS          16      // DRV8825: M0, M1 low, M2 high = 1/16 -> 3200 steps/rev
+#define BELT_RATIO_A        1.0     // PLACEHOLDER: link 1 pulley teeth / motor 1 pulley teeth
+#define BELT_RATIO_B        1.0     // PLACEHOLDER: elbow pulley teeth / motor 2 pulley teeth (whole chain)
 #define DIR_INVERT_A        0       // 1 if a +θ1 command turns link 1 clockwise seen from above
+#define DIR_INVERT_B        0       // 1 if a +θ2 command closes the elbow the wrong way
 
-// ---------------------------------------------------------------- elbow servo (ELBOW_DRIVE 0)
-// servo_angle = SERVO_DEG_AT_ZERO + SERVO_SIGN * θ2, kept within 0..SERVO_RANGE_DEG.
-// One-sided mount: the servo's 0° end is the arm straight, so θ2 runs 0..175°.
-#define SERVO_RANGE_DEG     180.0   // MG90S
-#define SERVO_DEG_AT_ZERO   0.0     // servo angle with the arm straight (PLACEHOLDER: calibrate)
-#define SERVO_SIGN          1.0     // -1.0 if a bigger servo angle opens the elbow the other way
-#define SERVO_MIN_US        500.0   // PLACEHOLDER: MG90S is roughly 500–2400 µs for 0–180°
+// Speed of the faster motor, in motor shaft RPM (team spec: 5–15 RPM for now).
+// Below 5 RPM the motors are noisy, so nothing moves slower than that except to stop.
+// 15 RPM = 800 steps/s = a STEP every 1250 µs; do not raise it until the assembled arm is tested.
+#define MOTOR_MIN_RPM        5.0
+#define MOTOR_DEFAULT_RPM   10.0
+#define MOTOR_MAX_RPM       15.0
+#define MOTOR_ACCEL_RPM_S   10.0    // PLACEHOLDER: ramp rate (5 -> 15 RPM in 1 s)
+
+#define STEP_ISR_PERIOD_US  25      // 40 kHz step ISR; a STEP pulse is high for one tick (25 µs)
+#define STEPS_PER_MOTOR_REV (STEPS_PER_REV * MICROSTEPS)
+#define MAX_STEP_RATE       (MOTOR_MAX_RPM * STEPS_PER_MOTOR_REV / 60.0)   // steps/s, hard cap in the ISR too
+#define STEPS_PER_DEG_A (STEPS_PER_MOTOR_REV * BELT_RATIO_A / 360.0)
+#define STEPS_PER_DEG_B (STEPS_PER_MOTOR_REV * BELT_RATIO_B / 360.0)
+
+// ---------------------------------------------------------------- elbow servo (ELBOW_DRIVE 0 only)
+#define SERVO_RANGE_DEG     180.0
+#define SERVO_DEG_AT_ZERO   0.0
+#define SERVO_SIGN          1.0
+#define SERVO_MIN_US        500.0
 #define SERVO_MAX_US        2400.0
 
-// ---------------------------------------------------------------- motor B (ELBOW_DRIVE 1 or 2)
-#define BELT_RATIO_B        1.0     // joint pulley teeth / motor pulley teeth
-#define DIR_INVERT_B        0
+// ---------------------------------------------------------------- limits, calibration, poses (degrees)
+#define THETA2_MIN_DEG        0.0   // 0 = arm straight
+#define THETA2_MAX_DEG      175.0   // PLACEHOLDER: folded as far as link 2 clears link 1
 
-#define STEP_ISR_PERIOD_US  25      // 40 kHz ISR -> up to 20 000 steps/s per motor
-#define MAX_STEP_RATE       15000.0 // steps/s a motor can actually do (PLACEHOLDER; lower if it stalls)
+// The arm's position is unknown at power-up. Until it's calibrated, only JOG moves are allowed:
+// jog the arm to the calibration pose (from the web page, or JOG in the Serial Monitor), then
+// send CAL. The pose: both links in one straight line, pointing at the 0° mark (+x).
+#ifndef REQUIRE_CALIBRATION         // (the PC tests build with 0: position assumed known)
+#define REQUIRE_CALIBRATION   1
+#endif
+#define CAL_THETA1_DEG        0.0
+#define CAL_THETA2_DEG        0.0
+#define JOG_MAX_DEG          90.0   // largest single jog
 
-#define STEPS_PER_DEG_A (STEPS_PER_REV * MICROSTEPS * BELT_RATIO_A / 360.0)
-#define STEPS_PER_DEG_B (STEPS_PER_REV * MICROSTEPS * BELT_RATIO_B / 360.0)
+#define HOME_THETA1_DEG       0.0   // pose after HOME (and the assumed power-up pose if
+#define HOME_THETA2_DEG      90.0   //   REQUIRE_CALIBRATION is 0) (GUI: Home θ1 / Home θ2)
+#define HOME_SWITCH_THETA1_DEG 0.0  // θ1 at the moment the home switch triggers (switch builds only)
+#define HOMING_SPEED_DEG_S   36.0   // jogs and homing: 6 RPM at 1:1 belts (keep above MOTOR_MIN_RPM)
+#define HOME_SEARCH_MAX_DEG 400.0
 
-// ---------------------------------------------------------------- limits and poses (degrees)
-#define THETA2_MIN_DEG        0.0   // one-sided servo: 0 = straight
-#define THETA2_MAX_DEG      175.0   // folded; check link 2 clears the servo body (CAD: ~0.15 mm)
-#define HOME_THETA1_DEG       0.0   // pose after HOME, and the assumed power-up pose
-#define HOME_THETA2_DEG      90.0   //   without a switch (GUI: Home θ1 / Home θ2)
-#define HOME_SWITCH_THETA1_DEG 0.0  // θ1 at the moment the home switch triggers (PLACEHOLDER)
-#define HOMING_SPEED_DEG_S   30.0
-#define HOME_SEARCH_MAX_DEG 400.0   // give up if the switch isn't found within this much rotation
-
-// ---------------------------------------------------------------- link
+// ---------------------------------------------------------------- serial link
 #define SERIAL_BAUD     115200
 #define QUEUE_SIZE      16          // MOVEJ segments buffered (protocol: at least 8)
 #define TELEMETRY_HZ    50
 #define CMD_LINE_MAX    96          // longest accepted command line
 
 // ---------------------------------------------------------------- web control (WiFi builds)
-// Used only when wifi_secrets.h exists. The web page's commands become MOVEJ segments here.
-#define LINK1_MM            70.0    // must match the GUI's Settings and the CAD
-#define LINK2_MM            70.0
-#define PATTERN_R_MM       136.0    // pattern radius 1.0 in mm (the web page's RMM: just inside the 140 mm reach)
-#define WEB_MAX_JOINT_DEG_S 90.0    // no segment faster than this (GUI: max joint speed)
-#define WEB_TRAVEL_DEG_S    45.0    // moves that don't draw: to a pattern's start, manual moves
+// Used only when wifi_secrets.h exists. The page sends high-level commands; this firmware does
+// the IK, motion planning and checks.
+#define LINK1_MM           152.4    // 6 in, nominal (spec). Must match the GUI's Settings.
+#define LINK2_MM           152.4
+#define PATTERN_R_MM       136.0    // PLACEHOLDER: pattern radius 1.0 in mm
+#define WORKSPACE_R_MM     140.0    // PLACEHOLDER: no target (pattern, custom path, manual move) beyond this
+                                    //   radius. Set it to the sand radius minus the ball radius and a margin.
 #define SMOOTH_PITCH_MM      7.0    // spacing of the sand-smoothing spiral (ball is 10 mm)
+#define WEB_LINK_TIMEOUT_MS 5000    // no request from the page for this long = connection lost
+#define WEB_DRAW_WHEN_OFFLINE 0     // 0: a lost connection pauses drawings too; 1: drawings carry on
+                                    //   (manual moves and jogs always stop)
 
-// LED ring: WS2812B strip around the inside edge of the sand.
-#define PIN_LED             10      // strip data in (use a 330 Ω resistor; -1 = no strip)
-#define LED_COUNT           60      // PLACEHOLDER, LEDs on the strip
+// LED strip around the inside edge of the sand.
+#define LED_COUNT          300      // PLACEHOLDER: upper estimate, real count unknown
+#define LED_MAX_LEVEL     (25.0 / 255.0)   // brightness cap (strip.setBrightness(25), ~10%): the page can't exceed it
 #define LED_ANGLE0_DEG       0.0    // angle of LED 0, counterclockwise from +x seen from above (PLACEHOLDER)
 #define LED_CCW              1      // 1 if LED numbers go counterclockwise seen from above, 0 if clockwise
-#define LED_MAX_LEVEL      0.5      // cap on brightness: 60 LEDs at full white draw ~3.6 A
 
-// Microphone: 0 = none, 1 = analog module (MAX4466 / MAX9814) on an ADC1 pin, 2 = I2S (INMP441).
-#define MIC_TYPE             2      // INMP441, L/R tied to GND (left channel)
-#define PIN_MIC_ADC         10      // analog (MIC_TYPE 1 only): ADC1 only (GPIO 1–10 on the S3), ADC2 stops working with WiFi
-#define PIN_MIC_SCK         13      // I2S bit clock
-#define PIN_MIC_WS          12      // I2S word select
-#define PIN_MIC_SD          11      // I2S data, mic -> S3
-#define MIC_DB_QUIET     -55.0      // dB (of full scale) that reads as level 0 (PLACEHOLDER: calibrate)
-#define MIC_DB_LOUD      -15.0      // dB that reads as level 1
+// LCD: 16×2 HD44780 behind a PCF8574 I2C backpack (the LiquidCrystal_I2C wiring).
+#define LCD_ADDR          0x27
+#define LCD_UPDATE_MS      250
+
+// Microphone: 0 = none, 1 = analog module on an ADC1 pin, 2 = I2S (INMP441).
+// 16 kHz, 32-bit, mono left. RMS of 512 samples after removing the DC offset, then
+// level = 0.7 * level + 0.3 * rms. Units: relative (24-bit sample counts), not dB.
+#define MIC_TYPE             2
+#define PIN_MIC_ADC          1      // MIC_TYPE 1 only
+#define MIC_SAMPLES        512
+#define MIC_RMS_QUIET      200.0    // PLACEHOLDER: smoothed RMS of a quiet room, motors still (reads as 0)
+#define MIC_RMS_LOUD     20000.0    // PLACEHOLDER: RMS that reads as 1 (full)
+#define MIC_RMS_MOTORS    1500.0    // PLACEHOLDER: RMS of the motors alone while they move; the quiet
+                                    //   floor rises to this while moving, so the arm doesn't hear itself

@@ -209,9 +209,9 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
     <div>
       <div class="eyebrow rv">02 · Studio</div>
       <h2 class="rv">Shape every detail.</h2>
-      <p class="lead rv">Live preview runs four times faster than the real garden.</p>
+      <p class="lead rv">Live preview runs four times faster than the real garden. Motor speed is the faster motor’s speed, 5–15 RPM; the garden ramps up and down on its own.</p>
       <div class="ctl rv">
-        <div class="row"><label for="speed">Speed <output></output></label><input type="range" id="speed" data-k="speed" min="20" max="400" step="5"></div>
+        <div class="row"><label for="rpm">Motor speed <output></output></label><input type="range" id="rpm" data-k="rpm" min="5" max="15" step="0.5"></div>
         <div class="row"><label for="size">Size <output></output></label><input type="range" id="size" data-k="size" min="30" max="100"></div>
         <div class="row"><label for="detail">Detail <output></output></label><input type="range" id="detail" data-k="detail" min="1" max="10"></div>
         <div class="row"><label for="rot">Rotation <output></output></label><input type="range" id="rot" data-k="rot" min="0" max="360"></div>
@@ -220,9 +220,22 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
         <div class="btns">
           <button class="btn p" id="bSend">Send to garden</button>
           <button class="btn" id="bPause">Pause</button>
+          <button class="btn" id="bStop">Stop</button>
           <button class="btn" id="bSmooth">Smooth sand</button>
           <button class="btn" id="bHome">Home</button>
           <button class="btn" data-go="machine">Watch it in 3D</button>
+        </div>
+        <div class="status" id="gStat">Not connected: demo mode.</div>
+        <div id="calBox">
+          <div class="lab" style="margin-top:18px">Calibrate</div>
+          <p style="font-size:13px;color:var(--mut);margin:0 0 6px">The garden doesn’t know where the arm is when it powers on. Jog both links into one straight line pointing at the 0° mark, then set the pose. Nothing else moves until then.</p>
+          <div class="btns" style="margin-top:8px">
+            <button class="btn" data-jog="1,-10">Base −10°</button><button class="btn" data-jog="1,-1">Base −1°</button><button class="btn" data-jog="1,1">Base +1°</button><button class="btn" data-jog="1,10">Base +10°</button>
+          </div>
+          <div class="btns" style="margin-top:8px">
+            <button class="btn" data-jog="2,-10">Elbow −10°</button><button class="btn" data-jog="2,-1">Elbow −1°</button><button class="btn" data-jog="2,1">Elbow +1°</button><button class="btn" data-jog="2,10">Elbow +10°</button>
+          </div>
+          <div class="btns" style="margin-top:8px"><button class="btn p" id="bCal">Set calibration pose</button></div>
         </div>
       </div>
     </div>
@@ -285,7 +298,7 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
         <div class="seg" id="ledMode"><button data-v="solid">Solid</button><button data-v="breathe">Breathe</button><button data-v="rainbow">Rainbow</button><button data-v="follow">Follow ball</button></div>
         <div class="lab">Colour</div>
         <div class="cols" id="cols"></div>
-        <div class="row" style="margin:0"><label for="bright">Brightness <output></output></label><input type="range" id="bright" data-k="bright" min="5" max="100"></div>
+        <div class="row" style="margin:0"><label for="bright">Brightness <small style="color:var(--mut)">(of the garden’s 10% limit)</small> <output></output></label><input type="range" id="bright" data-k="bright" min="5" max="100"></div>
       </div>
     </div>
     <div class="tbl rv" id="ledT" style="--d:.1s"><div class="ring"></div><div class="bez"><canvas></canvas></div></div>
@@ -342,6 +355,10 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
         <label class="tog"><span>Auto-sync every change</span><input type="checkbox" data-k="auto"><i class="sw"></i></label>
         <label class="tog"><span>Include raw path points (mm)</span><input type="checkbox" data-k="raw"><i class="sw"></i></label>
         <div class="btns"><button class="btn p" id="bTest">Test connection</button></div>
+        <div class="lab" style="margin-top:22px">Custom path</div>
+        <textarea id="cPath" rows="4" spellcheck="false" aria-label="Custom path points in mm" placeholder="[[-100,-50],[100,-50],[100,50],[-100,50]]" style="width:100%;font:13px ui-monospace,monospace;background:transparent;color:inherit;border:1px solid var(--line,#8884);border-radius:10px;padding:10px"></textarea>
+        <p style="font-size:13px;color:var(--mut);margin:6px 0 0">Points in mm, table frame, up to 1000, all inside the garden’s workspace radius. Or load a JSON file of the same list.</p>
+        <div class="btns" style="margin-top:10px"><input type="file" id="cFile" accept=".json,.txt,application/json" hidden><button class="btn" id="bLoad">Load file</button><button class="btn p" id="bPath">Draw this path</button></div>
         <p id="devHelp" style="font-size:13px;color:var(--mut);margin-top:14px">On this HTTPS site, an HTTP garden may need local-network permission. Use its private IP or .local address and allow access if prompted. If blocked, open this page from the garden’s HTTP server or use a trusted HTTPS device endpoint.</p>
         <div id="log" role="status"></div>
       </div>
@@ -350,10 +367,12 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
       <div class="lab"><span>Request body · POST /api/draw</span></div>
       <pre id="pay"></pre>
       <div class="api">
-        POST <code>/api/draw</code> the body above · <code>/api/pause</code> <code>{paused}</code> · <code>/api/smooth</code> · <code>/api/home</code> · <code>/api/led</code> <code>{mode,color,brightness}</code><br>
+        POST <code>/api/draw</code> the body above (<code>rpm</code> 5–15) · <code>/api/pause</code> <code>{paused}</code> · <code>/api/stop</code> · <code>/api/speed</code> <code>{rpm}</code> · <code>/api/smooth</code> · <code>/api/home</code> · <code>/api/led</code> <code>{mode,color,brightness,react}</code> (brightness is a % of the garden’s fixed 10% cap)<br>
+        POST <code>/api/jog</code> <code>{joint:1|2, deg}</code> · <code>/api/calibrate</code>: set the straight-out pose. Until then everything that moves the arm answers 409.<br>
+        POST <code>/api/path</code> <code>{path_mm:[[x,y],…], rpm, loop}</code>: a custom path, checked on the garden (≤1000 points, inside the workspace).<br>
         POST <code>/api/move</code> <code>{theta1_deg, theta2_deg, x_mm, y_mm}</code>: one manual move from the 3D view. θ1 is cumulative, counterclockwise from +x seen from above; θ2 is relative to link 1.<br>
         POST <code>/api/sound</code> <code>{playing, volume, layers:{rain:0.6,…}, sleep_min}</code>: what the JBL in the base should play.<br>
-        GET <code>/api/mic</code> → <code>{"level":0..1}</code>: the garden mic's loudness, polled 4× a second. GET <code>/api/status</code> to test.<br>
+        GET <code>/api/mic</code> → <code>{"level":0..1,"rms"}</code>: the garden mic's loudness, polled 4× a second. GET <code>/api/status</code>: polled every second while connected; if it stops for 5 s the garden stops manual moves and pauses drawings.<br>
         Path points are in mm, table frame (+y away from the viewer in the top view). Send <code>Access-Control-Allow-Origin: *</code> from the ESP32.
       </div>
     </div>
@@ -380,8 +399,13 @@ square:{n:'Square spiral',d:'Quiet geometry',g:k=>{const T=k+3,D=[[1,0],[0,-1],[
 rose:{n:'Rose',d:'Petals from the centre',g:k=>{const m=Math.round(k/2)+1;return t=>{const a=Math.PI*t*(m%2?1:2),r=.95*Math.cos(m*a);return[r*Math.cos(a),r*Math.sin(a)]}}},
 ripple:{n:'Ripple',d:'A spiral that breathes',g:k=>t=>{const a=TAU*t*3,r=.25+.7*t+.07*Math.sin(a*(k+2));return[r*Math.cos(a),r*Math.sin(a)]}}
 };
-const S={pat:'spiro',speed:90,size:90,detail:5,rot:0,loop:true,smooth:true,led:'breathe',color:'#e9b86b',bright:80,dev:'',auto:false,raw:false};
+const S={pat:'spiro',rpm:10,size:90,detail:5,rot:0,loop:true,smooth:true,led:'solid',color:'#ffffff',bright:100,dev:'',auto:false,raw:false};
 try{Object.assign(S,JSON.parse(localStorage.getItem('still')||'{}'))}catch(e){}
+/* motor speed: 5–15 RPM (team limits until the arm is tested). Older saves had mm/s. */
+delete S.speed;S.rpm=Math.min(15,Math.max(5,+S.rpm||10));
+/* rough ball speed for the previews and the time estimate: the joint turns at rpm·6 °/s at
+   1:1 belts, and the ball sits about 90 mm out on average. The garden plans the real thing. */
+const mmps=()=>S.rpm*6*D2R*90;
 const save=()=>{try{localStorage.setItem('still',JSON.stringify(S))}catch(e){}};
 /* sound level shared by the light and drawing reactions (0..1), set by the mic code below */
 const SND={level:0,light:false};
@@ -454,16 +478,18 @@ function refresh(ledOnly,autoSend=true){
  $$('.card').forEach(c=>c.setAttribute('aria-pressed',c.dataset.p===S.pat));
  $$('#ledMode button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===S.led));
  $$('#cols button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.c===S.color));
- $$('input[type=range][data-k]').forEach(r=>{r.value=S[r.dataset.k];fill(r);const u={speed:' mm/s',size:'%',rot:'°',bright:'%'}[r.dataset.k]||'';r.closest('.row').querySelector('output').textContent=r.value+u});
+ $$('input[type=range][data-k]').forEach(r=>{r.value=S[r.dataset.k];fill(r);const u={rpm:' RPM',size:'%',rot:'°',bright:'%'}[r.dataset.k]||'';r.closest('.row').querySelector('output').textContent=r.value+u});
  $$('input[type=checkbox][data-k]').forEach(c=>c.checked=!!S[c.dataset.k]);
- if(!ledOnly){cur=build(S.pat,S.detail,S.rot,S.size);stud.set(cur.P,cur.mm,S.speed);
-  $('#stLen').textContent=(cur.mm/1000).toFixed(1)+' m';const s=cur.mm/S.speed;$('#stTime').textContent=s>=90?Math.round(s/60)+' min':Math.round(s)+' s';$('#stName').textContent=PAT[S.pat].n;$('#fName').textContent=PAT[S.pat].n}
+ if(!ledOnly){cur=build(S.pat,S.detail,S.rot,S.size);stud.set(cur.P,cur.mm,mmps());
+  $('#stLen').textContent=(cur.mm/1000).toFixed(1)+' m';const s=cur.mm/mmps();$('#stTime').textContent='≈ '+(s>=90?Math.round(s/60)+' min':Math.round(s)+' s');$('#stName').textContent=PAT[S.pat].n;$('#fName').textContent=PAT[S.pat].n}
  $('#pay').textContent=JSON.stringify(payload(true),null,2);
  save();
  if(autoSend&&S.auto)sync(ledOnly)}
-function payload(preview){const o={cmd:'draw',pattern:S.pat,speed_mm_s:S.speed,size_pct:S.size,detail:S.detail,rotation_deg:S.rot,loop:S.loop,smooth_after:S.smooth,led:{mode:S.led,color:S.color,brightness:S.bright}};
- if(S.raw&&cur){const st=Math.max(1,Math.ceil(cur.P.length/300));o.path_mm=cur.P.filter((_,i)=>i%st===0).map(p=>toTable(p).map(v=>+v.toFixed(1)));if(preview&&o.path_mm.length>4)o.path_mm=[...o.path_mm.slice(0,4),'… '+(o.path_mm.length-4)+' more']}return o}
-$$('input[type=range][data-k]').forEach(r=>r.oninput=()=>{S[r.dataset.k]=+r.value;refresh(r.dataset.k==='bright')});
+function payload(preview){const o={cmd:'draw',pattern:S.pat,rpm:S.rpm,size_pct:S.size,detail:S.detail,rotation_deg:S.rot,loop:S.loop,smooth_after:S.smooth,led:{mode:S.led,color:S.color,brightness:S.bright,react:!!rx.light}};
+ if(S.raw&&cur){const st=Math.max(1,Math.ceil(cur.P.length/900));o.path_mm=cur.P.filter((_,i)=>i%st===0).map(p=>toTable(p).map(v=>+v.toFixed(1)));if(preview&&o.path_mm.length>4)o.path_mm=[...o.path_mm.slice(0,4),'… '+(o.path_mm.length-4)+' more']}return o}
+$$('input[type=range][data-k]').forEach(r=>r.oninput=()=>{S[r.dataset.k]=+r.value;
+ if(r.dataset.k==='rpm'){refresh(false,false);if(S.dev.trim()){clearTimeout(tm);tm=setTimeout(()=>send('/api/speed',{rpm:S.rpm}),300)}return}
+ refresh(r.dataset.k==='bright')});
 $$('input[type=checkbox][data-k]').forEach(c=>c.onchange=()=>{S[c.dataset.k]=c.checked;if(!S.auto)clearTimeout(tm);refresh(false)});
 
 /* device */
@@ -485,12 +511,14 @@ async function send(ep,body,method='POST',quiet=false){
  let device;
  try{device=deviceOrigin(S.dev)}
  catch(e){conn(false);log('Enter a device hostname or IP, with optional scheme and port.');return}
- const revision=++connectionRevision;
+ const revision=connectionRevision;
  const ac=new AbortController(),to=setTimeout(()=>ac.abort(),4000);
  try{
   const r=await fetch(new URL(ep,device),{method,signal:ac.signal,headers:method==='POST'?{'Content-Type':'text/plain'}:{},body:method==='POST'?JSON.stringify(body||{}):undefined});
   if(revision!==connectionRevision)return r;
-  conn(r.ok);if(!quiet||!r.ok)log((r.ok?'✓ ':'✗ HTTP '+r.status+' ')+ep);
+  conn(r.ok);
+  if(!r.ok){let why='';try{why=(await r.clone().json()).error||''}catch(e){}log('✗ HTTP '+r.status+' '+ep+(why?' · '+why:''))}
+  else if(!quiet)log('✓ '+ep);
   return r;
  }catch(e){
   if(revision!==connectionRevision)return;
@@ -517,6 +545,29 @@ $('#bSmooth').onclick=()=>{send('/api/smooth');stud.ph='fade';stud.tm=0;M3.smoot
 $('#bHome').onclick=()=>send('/api/home');
 $('#bPause').onclick=e=>{stud.paused=!stud.paused;e.target.textContent=stud.paused?'Resume':'Pause';send('/api/pause',{paused:stud.paused})};
 $('#bTest').onclick=()=>send('/api/status',null,'GET');
+$('#bStop').onclick=()=>{stud.paused=false;$('#bPause').textContent='Pause';send('/api/stop')};
+$$('[data-jog]').forEach(b=>b.onclick=()=>{const[j,d]=b.dataset.jog.split(',').map(Number);send('/api/jog',{joint:j,deg:d})});
+$('#bCal').onclick=()=>send('/api/calibrate').then(pollStatus);
+/* custom path: checked here for shape, then again on the garden */
+function readPath(txt){const v=JSON.parse(txt);const a=Array.isArray(v)?v:v.path_mm;
+ if(!Array.isArray(a)||a.length<2||a.length>1000||!a.every(p=>Array.isArray(p)&&p.length===2&&p.every(Number.isFinite)))throw new Error('expected [[x,y],…], 2 to 1000 numeric points');
+ return a}
+$('#bLoad').onclick=()=>$('#cFile').click();
+$('#cFile').onchange=async e=>{const f=e.target.files[0];if(f)$('#cPath').value=await f.text();e.target.value=''};
+$('#bPath').onclick=()=>{let a;try{a=readPath($('#cPath').value)}catch(e){log('✗ custom path: '+e.message);return}
+ send('/api/path',{path_mm:a,rpm:S.rpm,loop:S.loop,smooth_after:S.smooth,led:payload().led})};
+/* garden status: polled every second while an address is set. The poll is also the heartbeat:
+   without it for 5 s the garden stops manual moves and pauses drawings. */
+const GS={};
+async function pollStatus(){
+ if(!S.dev.trim()){$('#gStat').textContent='Not connected: demo mode.';$('#calBox').hidden=false;return}
+ const r=await send('/api/status',null,'GET',true);if(!r||!r.ok)return;
+ let j;try{j=await r.json()}catch(e){return}Object.assign(GS,j);
+ const st={not_calibrated:'Not calibrated',jogging:'Jogging',stopped:'E-stopped (clear it in the desktop app)',between_drawings:'Between drawings'}[j.state]||(j.state[0].toUpperCase()+j.state.slice(1).replace('_',' '));
+ $('#gStat').textContent=`Garden: ${st}`+(j.state==='drawing'||j.state==='smoothing'||j.state==='paused'?` · ${Math.round(j.progress*100)}%`:'')+
+  (j.motor_rpm>0?` · ${(+j.motor_rpm).toFixed(1)} RPM`:'')+` · mic ${Math.round((j.mic||0)*100)}%`+(j.error?` · ${j.error}`:'');
+ $('#calBox').hidden=!!j.calibrated&&j.state!=='jogging'}
+setInterval(pollStatus,1000);pollStatus();
 
 /* tabs */
 const VIEWS=['home','patterns','studio','machine','light','sound','connect'];
@@ -718,7 +769,7 @@ const M3=(()=>{
    if(cur!==st.path){if(S.smooth)smooth();restart()}
    if(st.playing){
     if(st.phase==='travel'){if(towards(dt,JOINT_SPEED*st.mult))st.phase='draw'}
-    else if(st.phase==='draw'){st.prog+=S.speed*st.mult*dt;const p=pathAt(st.prog);[st.t1,st.t2]=ik(p[0],p[1],st.t1);st.tg=[st.t1,st.t2];
+    else if(st.phase==='draw'){st.prog+=mmps()*st.mult*dt;const p=pathAt(st.prog);[st.t1,st.t2]=ik(p[0],p[1],st.t1);st.tg=[st.t1,st.t2];
      if(st.prog>=st.path.mm){st.phase='hold';st.hold=0}}
     else if(st.phase==='hold'){st.hold+=dt;if(st.hold>1.5){
      if(rx.draw&&drawFromSound()){}                    // a new drawing starts on the next frame
@@ -945,7 +996,7 @@ $('#micBtn').onclick=()=>MIC.on?micStop():micStart();
 $$('#micSrc button').forEach(b=>b.onclick=()=>{const was=MIC.on;if(was)micStop();MIC.src=b.dataset.v;micUI();if(was)micStart()});
 $('#micSens').oninput=e=>{MIC.sens=+e.target.value;micUI()};
 $('#micSmooth').oninput=e=>{MIC.smooth=+e.target.value;micUI()};
-Object.keys(rx).forEach(k=>$('#rx'+k[0].toUpperCase()+k.slice(1)).onchange=e=>{rx[k]=e.target.checked;if(k==='draw'&&rx.draw&&!MIC.on)$('#micStat').textContent='Start listening so the garden can hear the room.';micUI();scApply()});
+Object.keys(rx).forEach(k=>$('#rx'+k[0].toUpperCase()+k.slice(1)).onchange=e=>{rx[k]=e.target.checked;if(k==='light'&&S.dev.trim())send('/api/led',{react:rx.light},'POST',true);if(k==='draw'&&rx.draw&&!MIC.on)$('#micStat').textContent='Start listening so the garden can hear the room.';micUI();scApply()});
 $('#rxNow').onclick=()=>{if(!drawFromSound()){$('#micStat').textContent='Start listening first.';return}if(S.dev.trim())send('/api/draw',payload())};
 const spec=$('#spec');
 frameHooks.push((dt)=>{

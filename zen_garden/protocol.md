@@ -44,6 +44,8 @@ implementation you can read alongside this file.
 | `STOP` | **Emergency stop.** Halt now, empty the queue, and *latch*. | `STOPPED` |
 | `CLEAR` | Release a latched stop. | `OK CLEAR` |
 | `HOME` | Run the homing routine (see below). Empties the queue first. | `OK HOME`, later `HOMED` (or `ERR HOME <reason>`) |
+| `JOG <dθ1> <dθ2>` | Relative joint move (degrees, each at most 90) at homing speed. Only when idle. Allowed before calibration; θ2 limits are checked only once calibrated. | `OK JOG`, later `JOGGED` (or `ERR JOG busy|stopped|too_far|limit|parse`) |
+| `CAL` | The arm is at the calibration pose (both links in one straight line at θ1 = 0°): set θ1, θ2 to it without moving, and mark the arm homed. Only when idle. | `CALIBRATED` (or `ERR CAL busy|stopped`) |
 | `STATUS?` | Report state. | `STATUS <θ1> <θ2> <homed> <queue_free> <state>` |
 
 ### MOVEJ semantics
@@ -80,9 +82,12 @@ implementation you can read alongside this file.
 
 * **With limit switches:** drive each joint slowly to its switch, set the known angle, move
   to the home pose, then reply `HOMED`.
-* **Without switches** (`has_homing = false` in config): move to the home pose from the
-  pose the firmware assumes at power-up, then reply `HOMED`. The firmware reports `homed=1`
-  from boot.
+* **Without switches** (`has_homing = false` in config): move to the home pose, then reply
+  `HOMED`. With `REQUIRE_CALIBRATION 1` (the default in config.h), the position is unknown at
+  power-up: the firmware reports `homed=0`, refuses `MOVEJ` and `HOME`
+  (`ERR HOME not_calibrated`) until the arm has been jogged to the calibration pose and `CAL`
+  sent. With `REQUIRE_CALIBRATION 0`, it assumes the arm starts at the home pose and reports
+  `homed=1` from boot.
 * The GUI won't run patterns until `homed=1`, if `has_homing` is true.
 
 ## Messages, arm → PC
@@ -94,6 +99,8 @@ implementation you can read alongside this file.
 | `ERR <seq-or-CMD> <reason>` | Command rejected. `<reason>` is one word or snake_case. Use `ERR ? unknown` for an unrecognized command. |
 | `DONE <seq>` | Segment `seq` finished. |
 | `HOMED` | Homing finished. |
+| `JOGGED` | A `JOG` finished. |
+| `CALIBRATED` | Reply to `CAL`. |
 | `STOPPED` | Reply to `STOP`. |
 | `STATUS <θ1> <θ2> <homed 0/1> <queue_free> <IDLE|MOVING|HOMING|STOPPED>` | Reply to `STATUS?`. |
 | `T <θ1> <θ2>` | **Telemetry**: current measured or commanded angles, sent unprompted at **50 Hz** (about 1 kB/s, under 10% of a 115200-baud link), always, even when idle. |

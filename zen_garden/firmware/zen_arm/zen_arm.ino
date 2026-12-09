@@ -1,13 +1,15 @@
-// zen_arm.ino: ESP32 firmware for the ME416 zen garden arm.
+// zen_arm.ino: ESP32-S3 firmware for the ME416 zen garden arm.
 //
-//   Motor A: stepper -> link 1 (θ1, continuous, cumulative)
-//   Elbow:   MG90S servo on LEDC PWM (ELBOW_DRIVE 0, default), or motor B stepper
-//            (ELBOW_DRIVE 1 = 2-stepper belt design, 2 = direct)
-//   Link: USB serial, protocol.md v1 (MOVEJ / STOP / CLEAR / HOME / STATUS?, 50 Hz telemetry)
+//   Motor 1 (A): stepper -> link 1 (θ1, continuous, cumulative)
+//   Motor 2 (B): stepper on the base driving the elbow through belts (ELBOW_DRIVE 1)
+//   Link: USB serial, protocol.md v1 (MOVEJ / STOP / CLEAR / HOME / JOG / CAL / STATUS?, 50 Hz telemetry)
+//   WiFi (optional): the web page's /api commands, LED strip, 16x2 I2C LCD, INMP441 microphone
 //
-// Board setup (Arduino IDE): esp32 by Espressif, core 3.x (built against 3.3.12).
-// Board "ESP32 Dev Module" for a classic ESP32 DevKit, or "ESP32S3 Dev Module" (on the
-// S3's native USB port set "USB CDC On Boot: Enabled"). The default pins suit both.
+// Board setup (Arduino IDE): esp32 by Espressif, core 3.x. Board "ESP32S3 Dev Module",
+// "USB CDC On Boot: Enabled" (the Super Mini's USB-C is the S3's native USB).
+//
+// Timing: STEP pulses come from a hardware-timer interrupt, never from loop(), so WiFi, the
+// LCD and the mic can't disturb them. The ISR also enforces MAX_STEP_RATE (15 RPM) per motor.
 //
 // All hardware numbers live in config.h. The protocol, queue, motion and the
 // joint-to-actuator mapping live in zen_core.cpp, which has no Arduino dependencies.
@@ -19,19 +21,22 @@
 #include "config.h"
 #include "zen_core.h"
 
+#include <Wire.h>
+#include "zen_web.h"              // patterns, IK, speed planning, LED / LCD / mic state (pure C++)
+#if MIC_TYPE == 2
+#include <ESP_I2S.h>
+#endif
+
 // WiFi is optional: set it up in wifi_secrets.h (copy wifi_secrets.example.h; it is git-ignored
-// so the password never lands on GitHub). Without that file the arm runs on USB serial only.
+// so the password never lands on GitHub). Without that file the arm runs on USB serial only
+// (LEDs, LCD and mic still work; calibrate with JOG and CAL in the Serial Monitor).
 // WIFI_AP_SSID defined: the ESP32 makes its own network (it is always 192.168.4.1 on it).
 // Otherwise WIFI_SSID: it joins an existing network and prints the address it got.
 #if __has_include("wifi_secrets.h")
 #include <WiFi.h>
 #include <WebServer.h>
 #include "wifi_secrets.h"
-#include "zen_web.h"
 #define HAVE_WIFI 1
-#if MIC_TYPE == 2
-#include <ESP_I2S.h>
-#endif
 #else
 #define HAVE_WIFI 0
 #endif
@@ -61,12 +66,16 @@ struct Channel {
   volatile int32_t target;   // steps wanted
   volatile int8_t dir;       // last DIR written: +1 / -1 (0 = not yet)
   volatile bool step_high;
+  volatile uint16_t since;   // ticks since the last STEP rising edge
 };
 
 static Channel g_ch[2] = {
-  {PIN_STEP_A, PIN_DIR_A, DIR_INVERT_A != 0, 0, 0, 0, false},
-  {PIN_STEP_B, PIN_DIR_B, DIR_INVERT_B != 0, 0, 0, 0, false},
+  {PIN_STEP_A, PIN_DIR_A, DIR_INVERT_A != 0, 0, 0, 0, false, 0xffff},
+  {PIN_STEP_B, PIN_DIR_B, DIR_INVERT_B != 0, 0, 0, 0, false, 0xffff},
 };
+// Fewest ticks between STEP edges: 1250 µs at 15 RPM. Even if loop() stalls and a target jumps,
+// the motor never steps faster than MAX_STEP_RATE.
+static const uint16_t kMinStepTicks = (uint16_t)(1e6 / MAX_STEP_RATE / STEP_ISR_PERIOD_US + 0.999);
 static portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 static hw_timer_t* g_timer = nullptr;
 
@@ -81,6 +90,7 @@ static inline void IRAM_ATTR pinLow(int pin) {
 }
 
 static inline void IRAM_ATTR serviceChannel(Channel& c) {
+  if (c.since < 0xffff) c.since = c.since + 1;
   if (c.step_high) {
     pinLow(c.step_pin);
     c.step_high = false;
@@ -94,7 +104,9 @@ static inline void IRAM_ATTR serviceChannel(Channel& c) {
     c.dir = want;                     // step on the next tick (DIR setup time)
     return;
   }
+  if (c.since < kMinStepTicks) return;   // speed cap
   pinHigh(c.step_pin);
+  c.since = 0;
   c.step_high = true;
   c.pos += want;
 }
@@ -124,9 +136,7 @@ static void servoWriteTheta2(float theta2_deg) {
 }
 
 // ---------------------------------------------------------------- hardware for the core
-#if HAVE_WIFI
 static ZenWeb* g_web = nullptr;   // set in setup(); sees every line the core sends
-#endif
 
 struct EspHal : Hal {
   int32_t stepperPosition(int m) override {
@@ -161,9 +171,7 @@ struct EspHal : Hal {
 #endif
   }
   void writeLine(const char* line) override {
-#if HAVE_WIFI
     if (g_web && g_web->onCoreLine(line)) return;   // replies to the web's own moves stay off USB
-#endif
     Serial.print(line);
     Serial.print('\n');
   }
@@ -171,14 +179,15 @@ struct EspHal : Hal {
 
 static EspHal g_hal;
 static ZenCore g_core(g_hal, defaultCoreConfig());
+static ZenWeb g_web_ctl(g_core, defaultWebConfig());
+static char g_ip[16] = "";
 
 #if HAVE_WIFI
 // ---------------------------------------------------------------- web control: HTTP
 // Every /api/... request goes to zen_web.cpp. The page posts JSON as text/plain (no CORS
 // preflight); OPTIONS is answered anyway, with the private-network header Chrome asks for.
-static ZenWeb g_web_ctl(g_core, defaultWebConfig());
 static WebServer g_server(80);
-static char g_reply[1024];
+static char g_reply[1536];
 
 static const char kLanding[] =
     "<!doctype html><meta name=viewport content='width=device-width'><title>Zen garden</title>"
@@ -199,12 +208,15 @@ static void onRequest() {
   int code = g_web_ctl.handle(m == HTTP_GET ? "GET" : "POST", uri.c_str(), body.c_str(), g_reply, sizeof g_reply);
   g_server.send(code, "application/json", g_reply);
 }
+#endif
 
-// ---------------------------------------------------------------- web control: LED ring
-// WS2812B through the RMT peripheral at 10 MHz (0.1 µs ticks): 0 = 0.4 µs high + 0.8 µs low,
-// 1 = 0.8 + 0.4. Sent without waiting, about 30 frames a second.
+// ---------------------------------------------------------------- LED strip
+// NeoPixel (WS2812B, GRB, 800 kHz) through the RMT peripheral at 10 MHz (0.1 µs ticks):
+// 0 = 0.4 µs high + 0.8 µs low, 1 = 0.8 + 0.4. Sent without waiting, about 30 frames a second.
+// The brightness cap (LED_MAX_LEVEL = setBrightness(25)) is applied inside ledFrame().
 #if PIN_LED >= 0
 static rmt_data_t g_led_bits[LED_COUNT * 24];
+static uint8_t g_led_rgb[LED_COUNT * 3];
 static bool g_led_ok = false;
 
 static void ledInit() { g_led_ok = rmtInit(PIN_LED, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000); }
@@ -213,11 +225,10 @@ static void ledPoll() {
   static uint32_t last = 0;
   if (!g_led_ok || millis() - last < 33 || !rmtTransmitCompleted(PIN_LED)) return;
   last = millis();
-  uint8_t rgb[LED_COUNT * 3];
-  g_web_ctl.ledFrame(millis(), rgb);
+  g_web_ctl.ledFrame(millis(), g_led_rgb);
   int k = 0;
   for (int i = 0; i < LED_COUNT; ++i) {
-    const uint8_t grb[3] = {rgb[i * 3 + 1], rgb[i * 3], rgb[i * 3 + 2]};   // WS2812B wants G R B
+    const uint8_t grb[3] = {g_led_rgb[i * 3 + 1], g_led_rgb[i * 3], g_led_rgb[i * 3 + 2]};
     for (int c = 0; c < 3; ++c)
       for (int b = 7; b >= 0; --b) {
         bool one = (grb[c] >> b) & 1;
@@ -232,59 +243,129 @@ static void ledPoll() {
 }
 #endif
 
-// ---------------------------------------------------------------- web control: microphone
-// Loudness in 50 ms windows -> dB of full scale -> 0..1 between MIC_DB_QUIET and MIC_DB_LOUD,
-// lightly smoothed. The page polls it at GET /api/mic.
+// ---------------------------------------------------------------- 16x2 LCD (I2C)
+// HD44780 behind a PCF8574 backpack, the LiquidCrystal_I2C wiring: P0 RS, P1 RW, P2 EN,
+// P3 backlight, P4..P7 = D4..D7. Built in so there's no library to install. It never blocks
+// for long: every LCD_UPDATE_MS the two rows are rebuilt, then each loop() pass sends at most
+// one changed character (about 0.5 ms of I2C at 100 kHz).
+static const uint8_t kLcdRs = 0x01, kLcdEn = 0x04, kLcdLight = 0x08;
+static bool g_lcd_ok = false;
+static char g_lcd_want[2][17], g_lcd_shown[2][17];
+static int g_lcd_cursor = -1;              // where the LCD's cursor is (row * 16 + col), -1 unknown
+
+static void lcdNibble(uint8_t nib, uint8_t rs, uint8_t* buf, int* n) {
+  uint8_t v = (uint8_t)((nib << 4) | rs | kLcdLight);
+  buf[(*n)++] = v | kLcdEn;
+  buf[(*n)++] = v;
+}
+static void lcdSend(uint8_t byte, uint8_t rs) {
+  uint8_t buf[4];
+  int n = 0;
+  lcdNibble(byte >> 4, rs, buf, &n);
+  lcdNibble(byte & 0x0f, rs, buf, &n);
+  Wire.beginTransmission(LCD_ADDR);
+  Wire.write(buf, n);
+  Wire.endTransmission();
+}
+
+static void lcdInit() {
+  Wire.begin(PIN_LCD_SDA, PIN_LCD_SCL, 100000);   // the PCF8574 is a 100 kHz part
+  Wire.setTimeOut(5);
+  Wire.beginTransmission(LCD_ADDR);
+  if (Wire.endTransmission() != 0) {
+    Serial.print("# LCD not found at 0x27 (check SDA 9, SCL 10, 5 V)\n");
+    return;
+  }
+  delay(50);
+  for (uint8_t nib : {0x3, 0x3, 0x3, 0x2}) {     // into 4-bit mode
+    uint8_t buf[2];
+    int n = 0;
+    lcdNibble(nib, 0, buf, &n);
+    Wire.beginTransmission(LCD_ADDR);
+    Wire.write(buf, n);
+    Wire.endTransmission();
+    delay(5);
+  }
+  lcdSend(0x28, 0);   // 4-bit, 2 lines, 5x8
+  lcdSend(0x0c, 0);   // display on, no cursor
+  lcdSend(0x06, 0);   // left to right
+  lcdSend(0x01, 0);   // clear
+  delay(3);
+  memset(g_lcd_shown, ' ', sizeof g_lcd_shown);
+  g_lcd_shown[0][16] = g_lcd_shown[1][16] = 0;
+  memcpy(g_lcd_want, g_lcd_shown, sizeof g_lcd_want);
+  g_lcd_cursor = 0;
+  g_lcd_ok = true;
+}
+
+static void lcdPoll() {
+  if (!g_lcd_ok) return;
+  static uint32_t last = 0;
+  if (millis() - last >= LCD_UPDATE_MS) {
+    last = millis();
+    g_web_ctl.lcdLines(millis(), g_ip, g_lcd_want[0], g_lcd_want[1]);
+  }
+  for (int i = 0; i < 32; ++i) {
+    int r = i / 16, c = i % 16;
+    if (g_lcd_want[r][c] == g_lcd_shown[r][c]) continue;
+    if (g_lcd_cursor != i) {
+      lcdSend((uint8_t)(0x80 | (r ? 0x40 : 0) | c), 0);   // set the address; next pass writes
+      g_lcd_cursor = i;
+      return;
+    }
+    lcdSend((uint8_t)g_lcd_want[r][c], kLcdRs);
+    g_lcd_shown[r][c] = g_lcd_want[r][c];
+    g_lcd_cursor = c == 15 ? -1 : i + 1;
+    return;
+  }
+}
+
+// ---------------------------------------------------------------- microphone
+// INMP441 over I2S: 16 kHz, 32-bit, mono left. Every 512 samples: remove the DC offset, take
+// the RMS (24-bit sample units), smooth it (level = 0.7 * level + 0.3 * rms) and hand it to
+// ZenWeb, which maps it to 0..1 and raises its quiet floor while the motors run.
 #if MIC_TYPE == 2
 static I2SClass g_i2s;
 #endif
+static int32_t g_mic_buf[MIC_SAMPLES];
+static int g_mic_n = 0;
+static float g_sound_level = 0;
 
 static void micInit() {
 #if MIC_TYPE == 2
   g_i2s.setPins(PIN_MIC_SCK, PIN_MIC_WS, -1, PIN_MIC_SD);
-  g_i2s.setTimeout(0);   // never block the motion loop
+  g_i2s.setTimeout(0);   // never block the loop
   if (!g_i2s.begin(I2S_MODE_STD, 16000, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_MONO, I2S_STD_SLOT_LEFT))
     Serial.print("# MIC I2S start failed\n");
 #endif
 }
 
 static void micPoll() {
-#if MIC_TYPE == 1 || MIC_TYPE == 2
-  static double dc = 0, sumsq = 0;
-  static long n = 0;
-  static uint32_t window = 0;
-  static float level = 0;
 #if MIC_TYPE == 1
   static uint32_t last_us = 0;
-  uint32_t now = micros();
-  if (now - last_us >= 125) {                       // about 8 kHz
-    last_us = now;
-    double s = analogRead(PIN_MIC_ADC) / 2048.0;    // 12-bit, mid-scale bias
-    dc += (s - dc) * 0.001;
-    sumsq += (s - dc) * (s - dc);
-    ++n;
-  }
+  if (micros() - last_us < 62) return;      // about 16 kHz
+  last_us = micros();
+  g_mic_buf[g_mic_n++] = (analogRead(PIN_MIC_ADC) - 2048) * 4096;   // 12-bit, scaled like 24-bit
+#elif MIC_TYPE == 2
+  size_t want = (size_t)(MIC_SAMPLES - g_mic_n) * sizeof(int32_t);
+  size_t got = g_i2s.readBytes((char*)(g_mic_buf + g_mic_n), want);
+  g_mic_n += (int)(got / sizeof(int32_t));
 #else
-  int32_t buf[64];
-  size_t got = g_i2s.readBytes((char*)buf, sizeof buf) / sizeof buf[0];
-  for (size_t i = 0; i < got; ++i) {
-    double s = (buf[i] >> 8) / 8388608.0;           // INMP441: 24 bits, left-aligned in 32
-    dc += (s - dc) * 0.001;
-    sumsq += (s - dc) * (s - dc);
-    ++n;
-  }
+  return;
 #endif
-  if (millis() - window >= 50 && n > 0) {
-    double db = 10 * log10(sumsq / n + 1e-12);
-    double t = (db - MIC_DB_QUIET) / (MIC_DB_LOUD - MIC_DB_QUIET);
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    level += ((float)t - level) * 0.3f;
-    g_web_ctl.setMicLevel(level);
-    sumsq = 0;
-    n = 0;
-    window = millis();
+  if (g_mic_n < MIC_SAMPLES) return;
+  g_mic_n = 0;
+  double mean = 0;
+  for (int i = 0; i < MIC_SAMPLES; ++i) mean += (g_mic_buf[i] >> 8);   // 24 bits, left-aligned in 32
+  mean /= MIC_SAMPLES;
+  double sq = 0;
+  for (int i = 0; i < MIC_SAMPLES; ++i) {
+    double d = (g_mic_buf[i] >> 8) - mean;
+    sq += d * d;
   }
-#endif
+  float rms = (float)sqrt(sq / MIC_SAMPLES);
+  g_sound_level = 0.7f * g_sound_level + 0.3f * rms;
+  g_web_ctl.setMicRms(g_sound_level);
 }
 
 // The speaker isn't driven yet: report what the page asked for, for whoever adds the output.
@@ -293,7 +374,6 @@ static void soundPoll() {
   Serial.printf("# SOUND playing=%d volume=%.2f layers=%s\n", g_web_ctl.soundPlaying() ? 1 : 0,
                 g_web_ctl.soundVolume(), g_web_ctl.soundLayers());
 }
-#endif
 
 void setup() {
   Serial.setTxBufferSize(4096);           // telemetry + replies never block the motion loop
@@ -305,8 +385,10 @@ void setup() {
     digitalWrite(g_ch[i].step_pin, LOW);
     digitalWrite(g_ch[i].dir_pin, LOW);
   }
+#if PIN_ENABLE >= 0
   pinMode(PIN_ENABLE, OUTPUT);
   digitalWrite(PIN_ENABLE, LOW);          // enable the driver(s) (holding torque keeps the ball)
+#endif
 #if ELBOW_DRIVE == 0
   ledcAttach(PIN_SERVO, kServoFreq, kServoBits);
 #endif
@@ -318,6 +400,7 @@ void setup() {
   timerAttachInterrupt(g_timer, &onStepTimer);
   timerAlarm(g_timer, STEP_ISR_PERIOD_US, true, 0);
 
+  g_web = &g_web_ctl;
 #if HAVE_WIFI
 #ifdef WIFI_AP_SSID
   // Own network. WPA2 needs a password of 8+ characters; an empty one makes the network open.
@@ -328,17 +411,20 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 #endif
-  g_web = &g_web_ctl;
   g_server.onNotFound(onRequest);   // every path goes to onRequest
   g_server.begin();
+#endif
 #if PIN_LED >= 0
   ledInit();
 #endif
+  lcdInit();
   micInit();
-#endif
 
   delay(50);
   g_core.begin(micros());
+#if REQUIRE_CALIBRATION && PIN_HOME_SWITCH < 0
+  Serial.print("# NOT CALIBRATED: jog the arm straight out to the 0 deg mark (JOG d1 d2), then send CAL\n");
+#endif
 }
 
 #if HAVE_WIFI
@@ -352,6 +438,7 @@ static void wifiPoll() {
   // Own network: say its name and address once, then whenever the number of joined devices changes.
   static int last_clients = -1;
   int clients = WiFi.softAPgetStationNum();
+  snprintf(g_ip, sizeof g_ip, "%s", WiFi.softAPIP().toString().c_str());
   if (clients != last_clients) {
     Serial.print("# WIFI network \"" WIFI_AP_SSID "\" at ");
     Serial.print(WiFi.softAPIP());
@@ -364,10 +451,12 @@ static void wifiPoll() {
   static bool was_connected = false;
   bool connected = WiFi.status() == WL_CONNECTED;
   if (connected && !was_connected) {
+    snprintf(g_ip, sizeof g_ip, "%s", WiFi.localIP().toString().c_str());
     Serial.print("# WIFI ");
     Serial.print(WiFi.localIP());
     Serial.print('\n');
   } else if (!connected && was_connected) {
+    g_ip[0] = 0;
     Serial.print("# WIFI lost, reconnecting\n");
   }
   was_connected = connected;
@@ -384,11 +473,12 @@ void loop() {
 #if HAVE_WIFI
   wifiPoll();
   g_server.handleClient();
+#endif
   g_web_ctl.tick(millis());
 #if PIN_LED >= 0
   ledPoll();
 #endif
+  lcdPoll();
   micPoll();
   soundPoll();
-#endif
 }

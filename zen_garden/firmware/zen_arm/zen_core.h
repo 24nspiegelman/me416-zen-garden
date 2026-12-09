@@ -41,6 +41,10 @@ struct CoreConfig {
   float homing_speed;            // deg/s
   float home_search_max;         // deg
   int telemetry_hz;
+  bool require_calibration;      // no switch: position unknown until CAL
+  double cal_t1;                 // deg: the pose CAL declares
+  float cal_t2;
+  float jog_max;                 // deg: largest single JOG
 };
 
 class ZenCore {
@@ -61,6 +65,8 @@ class ZenCore {
   bool homed() const { return homed_; }
   bool latched() const { return latched_; }
   int queued() const { return count_; }
+  bool moving() const { return active_ || count_ > 0; }   // a segment, homing or jog is running
+  bool jogging() const { return jogging_; }
 
   // joint angles -> motor step targets (the one place the belt coupling lives)
   void motorTargets(double t1, double t2, int32_t* a, int32_t* b) const;
@@ -75,6 +81,8 @@ class ZenCore {
   void cmdStop();
   void cmdHome();
   void cmdStatus();
+  void cmdJog(char* args);
+  void cmdCal();
   bool startNext(uint32_t start_us);
   void beginSegment(double t1, double t2, float speed, uint32_t start_us);
   void applyCommand();
@@ -101,6 +109,7 @@ class ZenCore {
   double home_search_start_ = 0;
   bool homed_ = true;
   bool latched_ = false;
+  bool jogging_ = false;
 
   char line_[kLineMax + 1];
   int line_len_ = 0;

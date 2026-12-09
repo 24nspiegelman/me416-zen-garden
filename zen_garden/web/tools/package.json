@@ -1,0 +1,6 @@
+{
+  "name": "zen-garden-web-tools",
+  "private": true,
+  "description": "Converts the CAD STEP export into the mesh embedded in web/index.html",
+  "dependencies": { "occt-import-js": "0.0.23" }
+}

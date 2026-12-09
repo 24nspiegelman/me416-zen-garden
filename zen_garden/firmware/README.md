@@ -63,6 +63,43 @@ set **USB CDC On Boot: Enabled**). Then open `zen_arm/zen_arm.ino` and upload.
 & "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" compile --fqbn esp32:esp32:esp32 zen_arm
 ```
 
+## WiFi and the web page (optional)
+
+With a `zen_arm/wifi_secrets.h` (copy `wifi_secrets.example.h`; git ignores it), the board also
+joins WiFi (or makes its own network) and answers the Still web page's requests on port 80. USB
+and the desktop GUI keep working exactly as before. Without the file, none of this is built.
+
+* **Network:** `WIFI_SSID`/`WIFI_PASSWORD` to join one (it prints `# WIFI <address>` on USB), or
+  `WIFI_AP_SSID`/`WIFI_AP_PASSWORD` to make its own (always `192.168.4.1`). Guest networks such
+  as BU Guest often block devices from reaching each other; if the page can't connect, use the
+  board's own network or a phone hotspot.
+* **Endpoints** (`zen_web.cpp`): `POST /api/draw`, `/api/pause`, `/api/smooth`, `/api/home`,
+  `/api/move`, `/api/led`, `/api/sound`, `/api/stop`; `GET /api/status`, `/api/mic`. The board
+  generates the same 8 patterns as the page, turns each point into joint angles, and feeds the
+  core ordinary `MOVEJ` segments. Their replies are kept off USB, so the GUI never sees them.
+* **E-STOP wins:** if the GUI latched a STOP, every request that would move the arm gets
+  `409` until the GUI clears it. The web side never clears a latch it didn't set.
+* **Don't drive it from the GUI and the page at the same time:** each would stop the other's moves.
+* **LED ring:** WS2812B data on `PIN_LED` (GPIO 25), `LED_COUNT` LEDs, `LED_ANGLE0_DEG`/`LED_CCW`
+  so "Follow ball" lights the right spot. Brightness is capped by `LED_MAX_LEVEL`; power the strip
+  from the 5 V buck, not the ESP32.
+* **Microphone:** `MIC_TYPE` 1 = analog module on `PIN_MIC_ADC` (an ADC1 pin: ADC2 doesn't work
+  with WiFi on), 2 = I2S INMP441 on `PIN_MIC_SCK/WS/SD`. Set `MIC_DB_QUIET`/`MIC_DB_LOUD` so a
+  quiet room reads near 0 and talking near 1 (watch the level on the page's Sound tab).
+* **Speaker:** not driven yet. `/api/sound` is stored, reported in `/api/status`, and printed on
+  USB as `# SOUND …`, ready for whichever output the JBL ends up on.
+* **Motion:** segments have no speed ramps (the GUI's planner adds those; this doesn't), and
+  pausing stops the motors at once. Keep `WEB_MAX_JOINT_DEG_S` modest if a motor skips steps.
+  Pattern corners past the arm's 140 mm reach are drawn along the edge of the reach.
+
+Test it on a PC, against the real core with simulated motors (every pattern at three detail
+levels, pause/resume, loop with smoothing, moves, homing, E-STOP, LEDs, mic, sound):
+
+```powershell
+& $HOME\.venvs\zen416\Scripts\python.exe -m ziglang c++ -std=c++17 -O2 -Izen_arm zen_arm/zen_core.cpp zen_arm/zen_web.cpp host/web_test.cpp -o ..\build\web_test.exe
+..\build\web_test.exe
+```
+
 ## First power-up
 
 1. **Motor and servo power off.** Open the Serial Monitor at 115200. You should see `READY 1 16`,

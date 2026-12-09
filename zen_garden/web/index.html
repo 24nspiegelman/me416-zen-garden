@@ -292,12 +292,13 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
     <div>
       <div class="eyebrow rv">04 · Light</div>
       <h2 class="rv">Set the mood.</h2>
-      <p class="lead rv">The LED strip runs around the inside edge of the sand. Every preview, and the 3D machine, show it as you set it.</p>
+      <p class="lead rv">The RGBW strip runs around the inside edge of the sand. Rainbow turns the whole strip through the colours together; Sound goes from calm blue in a quiet room to energetic red when it’s loud. Every preview, and the 3D machine, show it as you set it.</p>
       <div class="ctl rv">
         <div class="lab">Mode</div>
-        <div class="seg" id="ledMode"><button data-v="solid">Solid</button><button data-v="breathe">Breathe</button><button data-v="rainbow">Rainbow</button><button data-v="follow">Follow ball</button></div>
+        <div class="seg" id="ledMode"><button data-v="off">Off</button><button data-v="solid">Solid</button><button data-v="rainbow">Rainbow</button><button data-v="sound">Sound</button><button data-v="breathe">Breathe</button><button data-v="follow">Follow ball</button></div>
         <div class="lab">Colour</div>
         <div class="cols" id="cols"></div>
+        <div class="row"><label for="cycle">Rainbow speed <small style="color:var(--mut)">(one full turn)</small> <output></output></label><input type="range" id="cycle" data-k="cycle" min="4" max="60"></div>
         <div class="row" style="margin:0"><label for="bright">Brightness <small style="color:var(--mut)">(of the garden’s 10% limit)</small> <output></output></label><input type="range" id="bright" data-k="bright" min="5" max="100"></div>
       </div>
     </div>
@@ -335,7 +336,8 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
       <div class="row"><label for="micSmooth">Smoothing <output></output></label><input type="range" id="micSmooth" min="1" max="50"></div>
       <div class="lab" style="margin-top:4px">React to the room</div>
       <label class="tog"><span>Draw what it hears<small>Calm → rose, lively → spirograph, busy → star. Picks the next drawing when one ends.</small></span><input type="checkbox" id="rxDraw"><i class="sw"></i></label>
-      <label class="tog"><span>Light follows sound<small>The LED ring brightens with the room</small></span><input type="checkbox" id="rxLight"><i class="sw"></i></label>
+      <label class="tog"><span>Light follows sound<small>The LEDs go from calm blue to energetic red and brighten as the room gets louder (the Sound light mode)</small></span><input type="checkbox" id="rxLight"><i class="sw"></i></label>
+      <label class="tog"><span>Speed follows sound<small>The garden draws at 5 RPM in a quiet room, up to 15 RPM when it’s loud, changing gradually</small></span><input type="checkbox" id="rxSpeed"><i class="sw"></i></label>
       <label class="tog"><span>Mask noise<small>Raise the soundscape a little when the room gets loud (up to +6 dB)</small></span><input type="checkbox" id="rxMask"><i class="sw"></i></label>
       <label class="tog"><span>Hush when it's quiet<small>Fade the soundscape down after a minute of silence</small></span><input type="checkbox" id="rxHush"><i class="sw"></i></label>
       <div class="btns"><button class="btn" id="rxNow">Draw from sound now</button></div>
@@ -367,7 +369,7 @@ body.playing .eq b{animation:eq 1.2s ease-in-out infinite alternate}
       <div class="lab"><span>Request body · POST /api/draw</span></div>
       <pre id="pay"></pre>
       <div class="api">
-        POST <code>/api/draw</code> the body above (<code>rpm</code> 5–15) · <code>/api/pause</code> <code>{paused}</code> · <code>/api/stop</code> · <code>/api/speed</code> <code>{rpm}</code> · <code>/api/smooth</code> · <code>/api/home</code> · <code>/api/led</code> <code>{mode,color,brightness,react}</code> (brightness is a % of the garden’s fixed 10% cap)<br>
+        POST <code>/api/draw</code> the body above (<code>rpm</code> 5–15) · <code>/api/pause</code> <code>{paused}</code> · <code>/api/stop</code> · <code>/api/speed</code> <code>{rpm, react}</code> · <code>/api/smooth</code> · <code>/api/home</code> · <code>/api/led</code> <code>{mode: off|solid|rainbow|sound|breathe|follow, color, brightness, cycle_s}</code> (brightness is a % of the garden’s fixed 10% cap)<br>
         POST <code>/api/jog</code> <code>{joint:1|2, deg}</code> · <code>/api/calibrate</code>: set the straight-out pose. Until then everything that moves the arm answers 409.<br>
         POST <code>/api/path</code> <code>{path_mm:[[x,y],…], rpm, loop}</code>: a custom path, checked on the garden (≤1000 points, inside the workspace).<br>
         POST <code>/api/move</code> <code>{theta1_deg, theta2_deg, x_mm, y_mm}</code>: one manual move from the 3D view. θ1 is cumulative, counterclockwise from +x seen from above; θ2 is relative to link 1.<br>
@@ -399,7 +401,7 @@ square:{n:'Square spiral',d:'Quiet geometry',g:k=>{const T=k+3,D=[[1,0],[0,-1],[
 rose:{n:'Rose',d:'Petals from the centre',g:k=>{const m=Math.round(k/2)+1;return t=>{const a=Math.PI*t*(m%2?1:2),r=.95*Math.cos(m*a);return[r*Math.cos(a),r*Math.sin(a)]}}},
 ripple:{n:'Ripple',d:'A spiral that breathes',g:k=>t=>{const a=TAU*t*3,r=.25+.7*t+.07*Math.sin(a*(k+2));return[r*Math.cos(a),r*Math.sin(a)]}}
 };
-const S={pat:'spiro',rpm:10,size:90,detail:5,rot:0,loop:true,smooth:true,led:'solid',color:'#ffffff',bright:100,dev:'',auto:false,raw:false};
+const S={pat:'spiro',rpm:10,size:90,detail:5,rot:0,loop:true,smooth:true,led:'rainbow',color:'#ffffff',bright:100,cycle:16,dev:'',auto:false,raw:false};
 try{Object.assign(S,JSON.parse(localStorage.getItem('still')||'{}'))}catch(e){}
 /* motor speed: 5–15 RPM (team limits until the arm is tested). Older saves had mm/s. */
 delete S.speed;S.rpm=Math.min(15,Math.max(5,+S.rpm||10));
@@ -409,7 +411,8 @@ const mmps=()=>S.rpm*6*D2R*90;
 const save=()=>{try{localStorage.setItem('still',JSON.stringify(S))}catch(e){}};
 /* sound level shared by the light and drawing reactions (0..1), set by the mic code below */
 const SND={level:0,light:false};
-const rx={draw:!!S.rxDraw,light:!!S.rxLight,mask:!!S.rxMask,hush:!!S.rxHush};   // sound reactions, see Sound tab
+S.cycle=Math.min(60,Math.max(4,+S.cycle||16));
+const rx={draw:!!S.rxDraw,light:S.led==='sound',speed:!!S.rxSpeed,mask:!!S.rxMask,hush:!!S.rxHush};   // sound reactions, see Sound tab
 
 /* Pattern units → screen: x right, y down. Table frame (mm) has +y up, so y flips. */
 const toTable=p=>[p[0]*RMM,-p[1]*RMM];
@@ -444,13 +447,16 @@ class Tbl{
   led(this.ring,t,Math.atan2(this.P[Math.min(this.i,n)][0],-this.P[Math.min(this.i,n)][1])*180/Math.PI)}}
 
 /* LED look, shared by the 2D previews and the 3D strip. Returns {color (css), rainbow hue or null, opacity}. */
-function ledState(t){const b=S.bright/100;let op=b;
- if(S.led==='breathe')op=b*(.35+.65*Math.sin(t*1.6)**2);
- if(SND.light)op=b*(.15+.85*SND.level);
- return{op,hue:S.led==='rainbow'?(t*45)%360:null}}
-function led(el,t,ang){const st=ledState(t);let bg=S.color;
- if(S.led==='rainbow')bg=`conic-gradient(from ${t*45}deg,#ff6b6b,#ffd96b,#6bff9a,#6bc9ff,#c26bff,#ff6b6b)`;
- else if(S.led==='follow')bg=`conic-gradient(from ${ang-40}deg,transparent 0deg,${S.color} 40deg,transparent 80deg,transparent 360deg)`;
+/* the strip's colour now: rainbow turns the whole strip together (S.cycle s a turn), sound goes
+   calm blue (quiet) -> energetic red (loud), as the garden does */
+function ledState(t){const b=S.bright/100;let op=b,color=S.color;
+ if(S.led==='off')op=0;
+ else if(S.led==='breathe')op=b*(.35+.65*Math.sin(t*1.6)**2);
+ else if(S.led==='rainbow')color=`hsl(${(t/S.cycle*360)%360} 90% 60%)`;
+ else if(S.led==='sound'){const L=SND.light?SND.level:.25;color=`hsl(${(200+160*L)%360} 85% 58%)`;op=b*(.35+.65*L)}
+ return{op,color}}
+function led(el,t,ang){const st=ledState(t);let bg=st.color;
+ if(S.led==='follow')bg=`conic-gradient(from ${ang-40}deg,transparent 0deg,${S.color} 40deg,transparent 80deg,transparent 360deg)`;
  el.style.background=bg;el.style.opacity=st.op}
 
 const hero=new Tbl($('#heroT'),{mult:1,onEnd:t=>{const k=Object.keys(PAT),p=k[Math.floor(Math.random()*k.length)],r=build(p,3+Math.floor(Math.random()*6),Math.random()*360,92);t.set(r.P,r.mm,420)}});
@@ -468,7 +474,7 @@ Object.entries(PAT).forEach(([k,p],i)=>{const b=document.createElement('button')
 /* colours */
 ['#e9b86b','#ff7a7a','#7bd88f','#6bc9ff','#a58bff','#ff8ed6','#ffffff'].forEach(c=>{const b=document.createElement('button');b.style.background=c;b.dataset.c=c;b.setAttribute('aria-label',c);b.onclick=()=>{S.color=c;refresh(true)};$('#cols').append(b)});
 const pick=document.createElement('input');pick.type='color';pick.title='Custom colour';pick.oninput=()=>{S.color=pick.value;refresh(true)};$('#cols').append(pick);
-$$('#ledMode button').forEach(b=>b.onclick=()=>{S.led=b.dataset.v;refresh(true)});
+$$('#ledMode button').forEach(b=>b.onclick=()=>{if(S.led!=='sound')S.ledPrev=S.led;S.led=b.dataset.v;rx.light=S.led==='sound';if(typeof micUI==='function')micUI();refresh(true)});
 
 /* state → UI */
 const fill=r=>r.style.setProperty('--p',(r.value-r.min)/(r.max-r.min)*100+'%');
@@ -478,16 +484,17 @@ function refresh(ledOnly,autoSend=true){
  $$('.card').forEach(c=>c.setAttribute('aria-pressed',c.dataset.p===S.pat));
  $$('#ledMode button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===S.led));
  $$('#cols button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.c===S.color));
- $$('input[type=range][data-k]').forEach(r=>{r.value=S[r.dataset.k];fill(r);const u={rpm:' RPM',size:'%',rot:'°',bright:'%'}[r.dataset.k]||'';r.closest('.row').querySelector('output').textContent=r.value+u});
+ $$('input[type=range][data-k]').forEach(r=>{r.value=S[r.dataset.k];fill(r);const u={rpm:' RPM',size:'%',rot:'°',bright:'%',cycle:' s'}[r.dataset.k]||'';r.closest('.row').querySelector('output').textContent=r.value+u});
  $$('input[type=checkbox][data-k]').forEach(c=>c.checked=!!S[c.dataset.k]);
  if(!ledOnly){cur=build(S.pat,S.detail,S.rot,S.size);stud.set(cur.P,cur.mm,mmps());
   $('#stLen').textContent=(cur.mm/1000).toFixed(1)+' m';const s=cur.mm/mmps();$('#stTime').textContent='≈ '+(s>=90?Math.round(s/60)+' min':Math.round(s)+' s');$('#stName').textContent=PAT[S.pat].n;$('#fName').textContent=PAT[S.pat].n}
  $('#pay').textContent=JSON.stringify(payload(true),null,2);
  save();
- if(autoSend&&S.auto)sync(ledOnly)}
-function payload(preview){const o={cmd:'draw',pattern:S.pat,rpm:S.rpm,size_pct:S.size,detail:S.detail,rotation_deg:S.rot,loop:S.loop,smooth_after:S.smooth,led:{mode:S.led,color:S.color,brightness:S.bright,react:!!rx.light}};
+ if(autoSend&&(S.auto||ledOnly))sync(ledOnly)}   // light changes always go straight to the garden
+function payload(preview){const o={cmd:'draw',pattern:S.pat,rpm:S.rpm,size_pct:S.size,detail:S.detail,rotation_deg:S.rot,loop:S.loop,smooth_after:S.smooth,led:{mode:S.led,color:S.color,brightness:S.bright,cycle_s:S.cycle}};
  if(S.raw&&cur){const st=Math.max(1,Math.ceil(cur.P.length/900));o.path_mm=cur.P.filter((_,i)=>i%st===0).map(p=>toTable(p).map(v=>+v.toFixed(1)));if(preview&&o.path_mm.length>4)o.path_mm=[...o.path_mm.slice(0,4),'… '+(o.path_mm.length-4)+' more']}return o}
 $$('input[type=range][data-k]').forEach(r=>r.oninput=()=>{S[r.dataset.k]=+r.value;
+ if(r.dataset.k==='cycle'){refresh(true);return}
  if(r.dataset.k==='rpm'){refresh(false,false);if(S.dev.trim()){clearTimeout(tm);tm=setTimeout(()=>send('/api/speed',{rpm:S.rpm}),300)}return}
  refresh(r.dataset.k==='bright')});
 $$('input[type=checkbox][data-k]').forEach(c=>c.onchange=()=>{S[c.dataset.k]=c.checked;if(!S.auto)clearTimeout(tm);refresh(false)});
@@ -565,7 +572,7 @@ async function pollStatus(){
  let j;try{j=await r.json()}catch(e){return}Object.assign(GS,j);
  const st={not_calibrated:'Not calibrated',jogging:'Jogging',stopped:'E-stopped (clear it in the desktop app)',between_drawings:'Between drawings'}[j.state]||(j.state[0].toUpperCase()+j.state.slice(1).replace('_',' '));
  $('#gStat').textContent=`Garden: ${st}`+(j.state==='drawing'||j.state==='smoothing'||j.state==='paused'?` · ${Math.round(j.progress*100)}%`:'')+
-  (j.motor_rpm>0?` · ${(+j.motor_rpm).toFixed(1)} RPM`:'')+` · mic ${Math.round((j.mic||0)*100)}%`+(j.error?` · ${j.error}`:'');
+  (j.motor_rpm>0?` · ${(+j.motor_rpm).toFixed(1)} RPM`:'')+(j.speed_react?` · speed follows sound (${(+j.rpm_target).toFixed(1)} RPM)`:'')+` · mic ${Math.round((j.mic||0)*100)}%`+(j.error?` · ${j.error}`:'');
  $('#calBox').hidden=!!j.calibrated&&j.state!=='jogging'}
 setInterval(pollStatus,1000);pollStatus();
 
@@ -791,14 +798,12 @@ const M3=(()=>{
   st.sentKey=key;lastSent=now;
   const [x,y]=fk(...st.tg);send('/api/move',{theta1_deg:+st.tg[0].toFixed(2),theta2_deg:+st.tg[1].toFixed(2),x_mm:+x.toFixed(1),y_mm:+y.toFixed(1)},'POST',true)}
 
- function ledFrame(t){if(!stripMat)return;const s=ledState(t),c=new three.Color(S.color);
-  if(s.hue!=null)c.setHSL(s.hue/360,.85,.6);stripMat.emissive.copy(c);stripMat.emissiveIntensity=.2+2.2*s.op;
+ function ledFrame(t){if(!stripMat)return;const s=ledState(t),c=new three.Color(s.color);stripMat.emissive.copy(c);stripMat.emissiveIntensity=.2+2.2*s.op;
   // same look as the 2D previews: colour (or rainbow / a lit arc that follows the ball), fading in from the rim
   const g=glow.ctx,W=glow.cv.width,h=W/2;g.globalCompositeOperation='source-over';g.globalAlpha=1;g.clearRect(0,0,W,W);
   const b=fk(st.t1,st.t2),ang=Math.atan2(b[0],b[1]);   // clockwise from +y in canvas space (canvas top = +y)
-  if(S.led==='rainbow'){const cg=g.createConicGradient(t*45*D2R-Math.PI/2,h,h);['#ff6b6b','#ffd96b','#6bff9a','#6bc9ff','#c26bff','#ff6b6b'].forEach((k,i)=>cg.addColorStop(i/5,k));g.fillStyle=cg}
-  else if(S.led==='follow'){const cg=g.createConicGradient(ang-Math.PI/2-40*D2R,h,h);cg.addColorStop(0,'rgba(0,0,0,0)');cg.addColorStop(40/360,S.color);cg.addColorStop(80/360,'rgba(0,0,0,0)');cg.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=cg}
-  else g.fillStyle=S.color;
+  if(S.led==='follow'){const cg=g.createConicGradient(ang-Math.PI/2-40*D2R,h,h);cg.addColorStop(0,'rgba(0,0,0,0)');cg.addColorStop(40/360,S.color);cg.addColorStop(80/360,'rgba(0,0,0,0)');cg.addColorStop(1,'rgba(0,0,0,0)');g.fillStyle=cg}
+  else g.fillStyle=s.color;
   g.fillRect(0,0,W,W);
   const rg=g.createRadialGradient(h,h,0,h,h,h);rg.addColorStop(0,'rgba(0,0,0,0)');rg.addColorStop(.66,'rgba(0,0,0,0)');rg.addColorStop(.84,'rgba(0,0,0,.22)');rg.addColorStop(.99,'rgba(0,0,0,.85)');rg.addColorStop(1,'rgba(0,0,0,0)');
   g.globalCompositeOperation='destination-in';g.fillStyle=rg;g.fillRect(0,0,W,W);
@@ -991,12 +996,14 @@ function micUI(){$('#micBtn').textContent=MIC.on?'Stop listening':'Start listeni
  Object.keys(rx).forEach(k=>$('#rx'+k[0].toUpperCase()+k.slice(1)).checked=rx[k]);
  SND.light=rx.light&&MIC.on;
  if(!MIC.on){$('#micStat').textContent=MIC.src==='local'?'Not listening. Your browser will ask for microphone access.':'Not listening. Polls GET /api/mic on the garden.';SC.mask=1;SC.hush=1}
- S.micSrc=MIC.src;S.micSens=MIC.sens;S.micSmooth=MIC.smooth;Object.assign(S,{rxDraw:rx.draw,rxLight:rx.light,rxMask:rx.mask,rxHush:rx.hush});save()}
+ S.micSrc=MIC.src;S.micSens=MIC.sens;S.micSmooth=MIC.smooth;Object.assign(S,{rxDraw:rx.draw,rxSpeed:rx.speed,rxMask:rx.mask,rxHush:rx.hush});save()}
 $('#micBtn').onclick=()=>MIC.on?micStop():micStart();
 $$('#micSrc button').forEach(b=>b.onclick=()=>{const was=MIC.on;if(was)micStop();MIC.src=b.dataset.v;micUI();if(was)micStart()});
 $('#micSens').oninput=e=>{MIC.sens=+e.target.value;micUI()};
 $('#micSmooth').oninput=e=>{MIC.smooth=+e.target.value;micUI()};
-Object.keys(rx).forEach(k=>$('#rx'+k[0].toUpperCase()+k.slice(1)).onchange=e=>{rx[k]=e.target.checked;if(k==='light'&&S.dev.trim())send('/api/led',{react:rx.light},'POST',true);if(k==='draw'&&rx.draw&&!MIC.on)$('#micStat').textContent='Start listening so the garden can hear the room.';micUI();scApply()});
+Object.keys(rx).forEach(k=>$('#rx'+k[0].toUpperCase()+k.slice(1)).onchange=e=>{rx[k]=e.target.checked;
+ if(k==='light'){if(rx.light){if(S.led!=='sound')S.ledPrev=S.led;S.led='sound'}else if(S.led==='sound')S.led=S.ledPrev&&S.ledPrev!=='sound'?S.ledPrev:'solid';refresh(true,false);if(S.dev.trim())send('/api/led',payload().led,'POST',true)}
+ if(k==='speed'&&S.dev.trim())send('/api/speed',{react:rx.speed},'POST',true);if(k==='draw'&&rx.draw&&!MIC.on)$('#micStat').textContent='Start listening so the garden can hear the room.';micUI();scApply()});
 $('#rxNow').onclick=()=>{if(!drawFromSound()){$('#micStat').textContent='Start listening first.';return}if(S.dev.trim())send('/api/draw',payload())};
 const spec=$('#spec');
 frameHooks.push((dt)=>{

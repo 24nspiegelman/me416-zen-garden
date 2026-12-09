@@ -405,7 +405,7 @@ void ZenWeb::planFrom(int from) {
     ++m;
   }
   m_ = m;
-  profile(0, draw_.rpm);
+  profile(0, targetRpm());
 }
 
 // A manual move: only the travel.
@@ -417,7 +417,7 @@ void ZenWeb::planMove(double x, double y) {
   m_ = addTravel(start_t1_, start_t2_, t1, t2, 0);
   travel_n_ = m_;
   base_pt_ = 0;
-  profile(0, draw_.rpm);
+  profile(0, targetRpm());
 }
 
 // Speeds for nodes from..m_-1, worked out in the faster motor's steps/s:
@@ -431,7 +431,8 @@ void ZenWeb::profile(int from, double rpm) {
   if (from >= m_) return;
   const double k = cfg_.steps_per_motor_rev / 60.0;          // steps/s per RPM
   const double vmin = cfg_.rpm_min * k;
-  const double vmax = fmax(vmin, clampd(rpm, cfg_.rpm_min, cfg_.rpm_max) * k);
+  plan_rpm_ = clampd(rpm, cfg_.rpm_min, cfg_.rpm_max);
+  const double vmax = fmax(vmin, plan_rpm_ * k);
   const double acc = cfg_.accel_rpm_s * k;
   double p1 = from > 0 ? jt_[from - 1][0] : start_t1_, p2 = from > 0 ? jt_[from - 1][1] : start_t2_;
   const double v0 = from > 0 ? clampd(vel_[from - 1] * k, vmin, vmax) : vmin;
@@ -559,8 +560,29 @@ void ZenWeb::sendNode(int k) {
   sendLine("MOVEJ %lu %.4f %.4f %.3f", (unsigned long)(first_seq_ + (uint32_t)k), jt_[k][0], jt_[k][1], spd_[k]);
 }
 
+double ZenWeb::targetRpm() const {
+  if (!react_speed_) return draw_.rpm;
+  double r = cfg_.rpm_min + speed_lvl_ * (cfg_.rpm_max - cfg_.rpm_min);
+  return clampd(round(r * 2) / 2, cfg_.rpm_min, cfg_.rpm_max);   // half-RPM steps
+}
+
 void ZenWeb::tick(uint32_t now_ms) {
   now_ms_ = now_ms;
+
+  // Slow copies of the mic level, so the LEDs and the motors follow the room's mood rather than
+  // every clap: the LEDs over ~1.5 s, the motors over ~4 s.
+  uint32_t dt = ticked_ ? now_ms - last_tick_ms_ : 0;
+  ticked_ = true;
+  last_tick_ms_ = now_ms;
+  light_lvl_ += (float)((mic_ - light_lvl_) * fmin(1.0, dt / 1500.0));
+  speed_lvl_ += (float)((mic_ - speed_lvl_) * fmin(1.0, dt / 4000.0));
+  // Speed follows sound: re-plan what hasn't been sent yet, at most every 2 s and only for a
+  // change of at least 1 RPM. The plan ramps from the speed already running, so it's gradual.
+  if (react_speed_ && phase_ == P_RUN && sent_ < m_ && now_ms - last_react_ms_ >= 2000) {
+    last_react_ms_ = now_ms;
+    double want = targetRpm();
+    if (fabs(want - plan_rpm_) >= 1.0) profile(sent_, want);
+  }
 
   // The page polls /api/status about once a second. Silence = the connection is gone.
   if (seen_req_ && !link_lost_ && now_ms - last_req_ms_ > cfg_.link_timeout_ms) {
@@ -667,7 +689,8 @@ void ZenWeb::parseLed(const char* body) {
   char s[12];
   if (jstr(body, "mode", s, sizeof s)) {
     sanitize(s);
-    if (!strcmp(s, "solid") || !strcmp(s, "breathe") || !strcmp(s, "rainbow") || !strcmp(s, "follow"))
+    if (!strcmp(s, "off") || !strcmp(s, "solid") || !strcmp(s, "rainbow") || !strcmp(s, "sound") ||
+        !strcmp(s, "breathe") || !strcmp(s, "follow"))
       strcpy(led_mode_, s);
   }
   if (jstr(body, "color", s, sizeof s) && s[0] == '#' && strlen(s) == 7) {
@@ -680,8 +703,13 @@ void ZenWeb::parseLed(const char* body) {
   }
   double b;
   if (jnum(body, "brightness", &b) && isfinite(b)) led_bright_ = (int)clampd(b, 0, 100);   // % of the cap
+  if (jnum(body, "cycle_s", &b) && isfinite(b)) led_cycle_ms_ = (uint32_t)(clampd(b, 2, 120) * 1000);
+  // "react" is the page's "light follows sound" switch: the sound mode, and back again.
   bool r;
-  if (jbool(body, "react", &r)) led_react_ = r;
+  if (jbool(body, "react", &r)) {
+    if (r && strcmp(led_mode_, "sound")) { strcpy(led_prev_, led_mode_); strcpy(led_mode_, "sound"); }
+    else if (!r && !strcmp(led_mode_, "sound")) strcpy(led_mode_, strcmp(led_prev_, "sound") ? led_prev_ : "solid");
+  }
 }
 
 // "path_mm": [[x, y], ...] in table mm. Returns the count, or a negative error.
@@ -741,17 +769,17 @@ int ZenWeb::status(char* out, size_t cap) const {
   snprintf(out, cap,
            "{\"ok\":true,\"state\":\"%s\",\"pattern\":\"%s\",\"progress\":%.3f,\"error\":\"%s\","
            "\"calibrated\":%s,\"homed\":%s,\"latched\":%s,\"link_lost\":%s,"
-           "\"rpm\":%.1f,\"rpm_min\":%.1f,\"rpm_max\":%.1f,\"motor_rpm\":%.1f,"
+           "\"rpm\":%.1f,\"rpm_target\":%.1f,\"speed_react\":%s,\"rpm_min\":%.1f,\"rpm_max\":%.1f,\"motor_rpm\":%.1f,"
            "\"theta1\":%.2f,\"theta2\":%.2f,\"x_mm\":%.1f,\"y_mm\":%.1f,\"workspace_r_mm\":%.1f,"
-           "\"led\":{\"mode\":\"%s\",\"color\":\"#%02x%02x%02x\",\"brightness\":%d,\"react\":%s,\"cap_pct\":%.1f},"
+           "\"led\":{\"mode\":\"%s\",\"color\":\"#%02x%02x%02x\",\"brightness\":%d,\"react\":%s,\"cycle_s\":%.1f,\"cap_pct\":%.1f},"
            "\"sound\":{\"playing\":%s,\"volume\":%.2f,\"sleep_min\":%d,\"layers\":%s},"
            "\"mic\":%.3f,\"mic_rms\":%.0f}",
            phaseName(), smoothing_ ? "smooth" : (have_draw_ ? draw_.pat : ""), prog, error_,
            core_.homed() ? "true" : "false", core_.homed() ? "true" : "false",
            core_.latched() ? "true" : "false", link_lost_ ? "true" : "false",
-           draw_.rpm, cfg_.rpm_min, cfg_.rpm_max, motor_rpm,
+           draw_.rpm, targetRpm(), react_speed_ ? "true" : "false", cfg_.rpm_min, cfg_.rpm_max, motor_rpm,
            core_.theta1(), core_.theta2(), x, y, cfg_.workspace_r,
-           led_mode_, led_r_, led_g_, led_b_, led_bright_, led_react_ ? "true" : "false", cfg_.led_max_level * 100,
+           led_mode_, led_r_, led_g_, led_b_, led_bright_, strcmp(led_mode_, "sound") ? "false" : "true", led_cycle_ms_ / 1000.0, cfg_.led_max_level * 100,
            sound_playing_ ? "true" : "false", sound_volume_, sound_sleep_min_, sound_layers_, mic_, mic_rms_);
   return 200;
 }
@@ -788,11 +816,14 @@ int ZenWeb::handle(const char* method, const char* path, const char* body, char*
   if (!strcmp(path, "/api/stop")) { cancel(); return status(out, cap); }
   if (!strcmp(path, "/api/speed")) {
     double v;
-    if (!num(body, "rpm", &v)) return fail(out, cap, 400, "send rpm");
-    if (v < cfg_.rpm_min || v > cfg_.rpm_max) return fail(out, cap, 400, "rpm is outside the allowed range");
-    draw_.rpm = v;
+    bool r;
+    bool has_rpm = num(body, "rpm", &v), has_react = jbool(body, "react", &r);
+    if (!has_rpm && !has_react) return fail(out, cap, 400, "send rpm and/or react");
+    if (has_rpm && (v < cfg_.rpm_min || v > cfg_.rpm_max)) return fail(out, cap, 400, "rpm is outside the allowed range");
+    if (has_rpm) draw_.rpm = v;
+    if (has_react) react_speed_ = r;
     // Re-plan what hasn't been sent yet, ramping from the speed already queued.
-    if ((phase_ == P_RUN || phase_ == P_MOVE) && sent_ < m_) profile(sent_, v);
+    if ((phase_ == P_RUN || phase_ == P_MOVE) && sent_ < m_) profile(sent_, targetRpm());
     return status(out, cap);
   }
   if (!strcmp(path, "/api/pause")) {
@@ -922,33 +953,51 @@ static void hsv(double h, double s, double v, double* r, double* g, double* b) {
   *r = rr + m; *g = gg + m; *b = bb + m;
 }
 
-void ZenWeb::ledFrame(uint32_t now_ms, uint8_t* rgb) const {
+// Modes (team spec): off, solid (the page's colour), rainbow (the whole strip turns through the
+// colour wheel together, one turn every cycle_s), sound (calm blue in a quiet room through purple
+// to energetic red when loud, and brighter), plus breathe and follow (lights the ball's side).
+// Rainbow and sound use the NeoPixel gamma (2.6) like the team's test firmware. Whatever the mode,
+// no channel ever exceeds led_max_level (25/255, the spec's setBrightness(25)).
+void ZenWeb::ledFrame(uint32_t now_ms, uint8_t* rgbw) const {
   const int n = cfg_.led_count;
-  const double t = now_ms / 1000.0;
   const double cap = clampd(cfg_.led_max_level, 0, 1);   // nothing the page sends gets past this
-  double level = led_bright_ / 100.0 * cap;
-  if (!strcmp(led_mode_, "breathe")) level *= .35 + .65 * pow(sin(t * 1.6), 2);
-  double warm = 0;
-  if (led_react_) {                    // louder room: brighter, and warmer
-    level *= .15 + .85 * mic_;
-    warm = .6 * mic_;
+  if (!strcmp(led_mode_, "off")) {
+    memset(rgbw, 0, (size_t)n * 4);
+    return;
   }
-  double bx, by;
-  ballXY(&bx, &by);
+  double level = led_bright_ / 100.0 * cap;
+  double r = led_r_ / 255.0, g = led_g_ / 255.0, b = led_b_ / 255.0;
+  bool gamma = false;
+  if (!strcmp(led_mode_, "rainbow")) {
+    uint32_t cyc = led_cycle_ms_ ? led_cycle_ms_ : 16000;
+    hsv(360.0 * (now_ms % cyc) / cyc, 1, 1, &r, &g, &b);
+    gamma = true;
+  } else if (!strcmp(led_mode_, "sound")) {
+    double L = clampd(light_lvl_, 0, 1);
+    hsv(200 + 160 * L, .85, 1, &r, &g, &b);
+    level *= .35 + .65 * L;
+    gamma = true;
+  } else if (!strcmp(led_mode_, "breathe")) {
+    level *= .35 + .65 * pow(sin(now_ms / 1000.0 * 1.6), 2);
+  }
+  if (gamma) { r = pow(r, 2.6); g = pow(g, 2.6); b = pow(b, 2.6); }
+  double w = fmin(r, fmin(g, b));   // the white part goes on the W LED
+  r -= w; g -= w; b -= w;
+  double bx = 0, by = 0;
+  const bool follow = !strcmp(led_mode_, "follow");
+  if (follow) ballXY(&bx, &by);
   const double ball = atan2(by, bx) / kD2R;
   for (int i = 0; i < n; ++i) {
-    double r = led_r_ / 255.0, g = led_g_ / 255.0, b = led_b_ / 255.0, k = level;
-    double ang = cfg_.led_angle0 + cfg_.led_dir * 360.0 * i / n;   // this LED, deg from +x
-    if (!strcmp(led_mode_, "rainbow")) {
-      hsv(ang + t * 45, .85, 1, &r, &g, &b);
-    } else if (!strcmp(led_mode_, "follow")) {
-      double d = fabs(fmod(ang - ball + 540.0, 360.0) - 180.0);   // 0..180 from the ball
+    double k = level;
+    if (follow) {
+      double ang = cfg_.led_angle0 + cfg_.led_dir * 360.0 * i / n;   // this LED, deg from +x
+      double d = fabs(fmod(ang - ball + 540.0, 360.0) - 180.0);       // 0..180 from the ball
       k *= fmax(0.0, 1 - d / 40.0);
     }
-    r += (1.0 - r) * warm; g += (.35 - g) * warm; b += (.15 - b) * warm;
-    rgb[i * 3 + 0] = (uint8_t)lround(clampd(r * k, 0, cap) * 255);
-    rgb[i * 3 + 1] = (uint8_t)lround(clampd(g * k, 0, cap) * 255);
-    rgb[i * 3 + 2] = (uint8_t)lround(clampd(b * k, 0, cap) * 255);
+    rgbw[i * 4 + 0] = (uint8_t)lround(clampd(r * k, 0, cap) * 255);
+    rgbw[i * 4 + 1] = (uint8_t)lround(clampd(g * k, 0, cap) * 255);
+    rgbw[i * 4 + 2] = (uint8_t)lround(clampd(b * k, 0, cap) * 255);
+    rgbw[i * 4 + 3] = (uint8_t)lround(clampd(w * k, 0, cap) * 255);
   }
 }
 
@@ -980,7 +1029,7 @@ void ZenWeb::lcdLines(uint32_t now_ms, const char* ip, char* row0, char* row1) c
 
   // Row 2 alternates every 4 s: speed and sound, then the address (or the last error).
   if ((now_ms / 4000) % 2 == 0) {
-    snprintf(buf, sizeof buf, "%4.1frpm mic%3d%%", draw_.rpm, (int)lround(mic_ * 100));
+    snprintf(buf, sizeof buf, "%4.1frpm%c mic%3d%%", targetRpm(), react_speed_ ? '~' : ' ', (int)lround(mic_ * 100));
   } else if (error_[0]) {
     snprintf(buf, sizeof buf, "%.16s", error_);
   } else {

@@ -211,27 +211,30 @@ static void onRequest() {
 #endif
 
 // ---------------------------------------------------------------- LED strip
-// NeoPixel (WS2812B, GRB, 800 kHz) through the RMT peripheral at 10 MHz (0.1 µs ticks):
-// 0 = 0.4 µs high + 0.8 µs low, 1 = 0.8 + 0.4. Sent without waiting, about 30 frames a second.
+// RGBW NeoPixel strip (NEO_GRBW + NEO_KHZ800: 32 bits per LED, sent G R B W) through the RMT
+// peripheral at 10 MHz (0.1 µs ticks): 0 = 0.4 µs high + 0.8 µs low, 1 = 0.8 + 0.4. The same
+// waveform as Adafruit_NeoPixel, without the library. Sent without waiting, every 30 ms.
+// (Sending 24-bit GRB to this strip gives the wrong, repeating three-colour pattern.)
 // The brightness cap (LED_MAX_LEVEL = setBrightness(25)) is applied inside ledFrame().
 #if PIN_LED >= 0
-static rmt_data_t g_led_bits[LED_COUNT * 24];
-static uint8_t g_led_rgb[LED_COUNT * 3];
+static rmt_data_t g_led_bits[LED_COUNT * 32];
+static uint8_t g_led_rgbw[LED_COUNT * 4];
 static bool g_led_ok = false;
 
 static void ledInit() { g_led_ok = rmtInit(PIN_LED, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000); }
 
 static void ledPoll() {
   static uint32_t last = 0;
-  if (!g_led_ok || millis() - last < 33 || !rmtTransmitCompleted(PIN_LED)) return;
+  if (!g_led_ok || millis() - last < 30 || !rmtTransmitCompleted(PIN_LED)) return;
   last = millis();
-  g_web_ctl.ledFrame(millis(), g_led_rgb);
+  g_web_ctl.ledFrame(millis(), g_led_rgbw);
   int k = 0;
   for (int i = 0; i < LED_COUNT; ++i) {
-    const uint8_t grb[3] = {g_led_rgb[i * 3 + 1], g_led_rgb[i * 3], g_led_rgb[i * 3 + 2]};
-    for (int c = 0; c < 3; ++c)
+    const uint8_t* p = g_led_rgbw + i * 4;
+    const uint8_t grbw[4] = {p[1], p[0], p[2], p[3]};   // the strip wants G R B W
+    for (int c = 0; c < 4; ++c)
       for (int b = 7; b >= 0; --b) {
-        bool one = (grb[c] >> b) & 1;
+        bool one = (grbw[c] >> b) & 1;
         g_led_bits[k].level0 = 1;
         g_led_bits[k].duration0 = one ? 8 : 4;
         g_led_bits[k].level1 = 0;
@@ -239,7 +242,7 @@ static void ledPoll() {
         ++k;
       }
   }
-  rmtWriteAsync(PIN_LED, g_led_bits, LED_COUNT * 24);
+  rmtWriteAsync(PIN_LED, g_led_bits, LED_COUNT * 32);
 }
 #endif
 

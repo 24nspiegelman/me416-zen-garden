@@ -8,7 +8,8 @@ Implements `../protocol.md` v1 and the Still web page's `/api`, for the hardware
   Both sit in the base and drive the two links through belts. Motor 1 turns link 1 (θ1, continuous,
   cumulative, never wrapped). Motor 2 turns the elbow pulley, so it follows θ1 + θ2 (`ELBOW_DRIVE 1`).
 * **Links:** nominally 6 in (152.4 mm) each.
-* **Peripherals:** an addressable LED strip, a 16×2 I2C LCD and an INMP441 I2S microphone.
+* **Peripherals:** an addressable RGBW LED strip (NeoPixel `NEO_GRBW + NEO_KHZ800`), a 16×2 I2C LCD
+  and an INMP441 I2S microphone.
 * **Power:** 12 V to the drivers. A buck converter supplies 5 V to the ESP32, the LEDs and the LCD.
   Everything shares one ground.
 
@@ -29,13 +30,18 @@ The firmware can still build the older designs: `ELBOW_DRIVE 0` for the MG90S se
 |---|---|
 | 4 / 5 | Motor 1 (base) STEP / DIR |
 | 6 / 7 | Motor 2 (elbow) STEP / DIR |
-| 8 | LED strip data, through a 470 Ω resistor (NeoPixel, GRB, 800 kHz) |
+| 8 | RGBW LED strip data, through a 470 Ω resistor (GRBW, 800 kHz) |
 | 9 / 10 | LCD SDA / SCL (PCF8574 backpack at 0x27) |
 | 11 / 12 / 13 | Mic SD / SCK / WS (INMP441, L/R to GND = left channel) |
 
-* **DRV8825:** M0 and M1 to GND, M2 to 3.3 V (1/16 step). There is no EN pin: SLEEP and RESET are
-  tied high, so the drivers are always on. That holding torque keeps the ball in place.
-  `PIN_ENABLE -1`; set it to a GPIO if EN is ever wired (driven LOW = enabled).
+* **DRV8825:** M0 and M1 to GND, M2 to 3.3 V (1/16 step). SLEEP and RESET go to 3.3 V, and
+  ENABLE goes to GND, so the drivers are always on and the motors always hold. The software stop
+  halts STEP pulses but can't remove that holding current: **fit a switch in the 12 V motor
+  supply** for emergencies. (`PIN_ENABLE -1`; wire EN to a GPIO and set it here to get a
+  software disable: LOW = enabled.)
+* **Level shifting:** the S3's pins are 3.3 V and not 5 V tolerant. A 3.3→5 V shifter on the LED
+  data line makes the strip reliable; use a bidirectional I2C shifter if the LCD backpack pulls
+  SDA/SCL up to 5 V.
 * **No home switch.** The position is unknown at power-up (see "Calibration" below).
 
 ## Speeds
@@ -90,7 +96,11 @@ Values marked PLACEHOLDER are guesses:
 1. In the Arduino IDE, install the "esp32 by Espressif" boards package (core 3.x or later).
 2. Choose **ESP32S3 Dev Module** and set **USB CDC On Boot: Enabled**. The Super Mini's USB-C
    connects to the S3's native USB, and without CDC the Serial Monitor stays silent.
-3. Open `zen_arm/zen_arm.ino` and upload. No extra libraries are needed: the LCD driver is built in.
+3. Open `zen_arm/zen_arm.ino` and upload. No extra libraries are needed. The firmware sends the
+   same RGBW waveform as Adafruit_NeoPixel (`NEO_GRBW + NEO_KHZ800`) through the S3's RMT
+   peripheral, and drives the LCD's PCF8574 backpack the way LiquidCrystal_I2C does. Both are built
+   in, so they don't need installing and they never block the step timing. Steps come from a hardware
+   timer interrupt, the equivalent of the test firmware's `esp_timer`.
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Arduino IDE\resources\app\lib\backend\resources\arduino-cli.exe" compile --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc zen_arm
@@ -115,13 +125,13 @@ it runs on USB only; the LEDs, LCD and mic still work.
 |---|---|
 | `POST /api/draw` | `{pattern, rpm, size_pct, detail, rotation_deg, loop, smooth_after, led}`, or `path_mm` for a custom path |
 | `POST /api/path` | `{path_mm:[[x,y],…]}`: up to 1000 points, all inside `WORKSPACE_R_MM` |
-| `POST /api/speed` | `{rpm}`: re-plans what hasn't been sent yet |
+| `POST /api/speed` | `{rpm, react}`: re-plans what hasn't been sent yet; `react` = speed follows sound |
 | `POST /api/pause` | `{paused}` |
 | `POST /api/stop` | Stop now. Unlike the GUI's E-STOP, it doesn't latch. |
 | `POST /api/smooth`, `/api/home` | Smooth the sand; go to the home pose |
 | `POST /api/move` | `{x_mm, y_mm}`: a manual move |
 | `POST /api/jog`, `/api/calibrate` | Calibration (see above) |
-| `POST /api/led` | `{mode, color, brightness, react}` |
+| `POST /api/led` | `{mode: off/solid/rainbow/sound/breathe/follow, color, brightness, cycle_s}` |
 | `POST /api/sound` | Speaker settings (see below) |
 | `GET /api/status`, `/api/mic` | State and readouts |
 
@@ -135,9 +145,20 @@ busy) get 409.
 * **E-STOP wins:** if the GUI latched a STOP, everything that moves the arm gets 409 until the GUI
   clears it.
 * **Don't drive it from the GUI and the page at the same time.**
-* **LEDs:** white by default, and never brighter than `LED_MAX_LEVEL` (25/255, the spec's
-  `setBrightness(25)`). The page's brightness is a percentage of that cap. `react` makes the
-  brightness and warmth follow the mic. Power the strip from the 5 V buck, not the ESP32.
+* **LEDs** (RGBW, 32 bits per LED):
+  * `rainbow` is the default, like the team's test firmware. The whole strip turns through the
+    colour wheel together, with gamma correction, one turn every `cycle_s` (16 s; the page sets 4–60 s).
+  * `solid` shows the page's colour. Pure white goes on the W channel.
+  * `sound` goes from calm blue in a quiet room to energetic red when loud, and gets brighter.
+  * `off` turns the strip off and leaves everything else running.
+  * `breathe` and `follow` (lights the ball's side) are extras.
+  * Nothing is ever brighter than `LED_MAX_LEVEL` (25/255, the spec's `setBrightness(25)`). The
+    page's brightness is a percentage of that cap.
+  * Power the strip from the 5 V buck, not the ESP32.
+* **Sound-responsive:** the LEDs follow the mic level averaged over about 1.5 s. With speed
+  following sound, drawings run at 5 RPM in a quiet room, rising to 15 RPM in a loud one. The motors
+  follow a level averaged over about 4 s, re-planned at most every 2 s, and only for a change of at
+  least 1 RPM; the usual ramps apply. While the motors run, their own noise counts as quiet.
 * **LCD:** updated every 250 ms, without blocking: one changed character per loop pass.
   * Row 1 shows the state and progress.
   * Row 2 alternates every 4 s between RPM plus mic level, and the IP address (or the last error).
@@ -173,7 +194,8 @@ Run both from `firmware/`. The web test covers:
 * loop with smoothing;
 * moves and homing;
 * E-STOP;
-* the LED cap and reaction;
+* RGBW output, the LED modes, rainbow speed and the cap;
+* speed and light following sound, gradually;
 * mic motor-noise masking;
 * the LCD text.
 

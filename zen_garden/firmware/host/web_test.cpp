@@ -252,25 +252,49 @@ static void testEstopRespected() {
 
 static void testLedMicSoundStatus() {
   Rig r;
-  r.post("/api/led", "{\"mode\":\"solid\",\"color\":\"#ff0000\",\"brightness\":100}");
-  std::vector<uint8_t> px(LED_COUNT * 3);
+  std::vector<uint8_t> px(LED_COUNT * 4);   // R G B W per LED
+  const int capb = (int)lround(255 * LED_MAX_LEVEL);
+  auto top = [&] { int t = 0; for (auto v : px) t = v > t ? v : t; return t; };
+  auto same = [&] {   // every LED shows the same colour
+    for (int i = 1; i < LED_COUNT; ++i)
+      if (memcmp(&px[0], &px[i * 4], 4)) return false;
+    return true;
+  };
+  // default: the team firmware's rainbow, the whole strip one colour, a turn every 16 s
+  CHECK(!strcmp(r.web.ledMode(), "rainbow"), "default LED mode %s", r.web.ledMode());
   r.web.ledFrame(0, px.data());
-  CHECK(px[0] == (uint8_t)lround(255 * LED_MAX_LEVEL) && px[1] == 0 && px[2] == 0, "solid red wrong: %d %d %d", px[0], px[1], px[2]);
-  r.post("/api/led", "{\"mode\":\"follow\"}");
+  CHECK(same() && top() <= capb && top() > 0, "rainbow frame: same=%d top=%d", same(), top());
+  std::vector<uint8_t> a(4), b(4);
+  r.web.ledFrame(0, px.data()); memcpy(a.data(), px.data(), 4);
+  r.web.ledFrame(16000, px.data()); memcpy(b.data(), px.data(), 4);
+  CHECK(a == b, "rainbow doesn't repeat after 16 s");
+  r.web.ledFrame(8000, px.data());
+  CHECK(memcmp(a.data(), px.data(), 4) != 0, "rainbow doesn't change in 8 s");
+  r.post("/api/led", "{\"cycle_s\":4}");
+  r.web.ledFrame(4000, px.data());
+  CHECK(!memcmp(a.data(), px.data(), 4), "rainbow speed not applied");
+  // solid colours; pure white goes on the W channel
+  r.post("/api/led", "{\"mode\":\"solid\",\"color\":\"#ff0000\",\"brightness\":100}");
+  r.web.ledFrame(0, px.data());
+  CHECK(px[0] == capb && px[1] == 0 && px[2] == 0 && px[3] == 0, "solid red wrong: %d %d %d %d", px[0], px[1], px[2], px[3]);
+  r.post("/api/led", "{\"color\":\"#ffffff\",\"brightness\":1000}");   // also: over the top
+  r.web.ledFrame(0, px.data());
+  CHECK(px[0] == 0 && px[1] == 0 && px[2] == 0 && px[3] == capb, "white not on W: %d %d %d %d", px[0], px[1], px[2], px[3]);
+  CHECK(top() <= 25, "LED cap broken: brightest byte %d", top());
+  // off: everything dark, nothing else affected
+  r.post("/api/led", "{\"mode\":\"off\"}");
+  r.web.ledFrame(1234, px.data());
+  CHECK(top() == 0, "off isn't dark");
+  // follow ball
+  r.post("/api/led", "{\"mode\":\"follow\",\"color\":\"#ff0000\"}");
   r.post("/api/move", "{\"x_mm\":100,\"y_mm\":0}");   // ball at angle 0
   r.run(6);
   r.web.ledFrame(0, px.data());
   int bright = 0;
-  for (int i = 1; i < LED_COUNT; ++i) if (px[i * 3] > px[bright * 3]) bright = i;
+  for (int i = 1; i < LED_COUNT; ++i) if (px[i * 4] > px[bright * 4]) bright = i;
   double ang = std::fmod(LED_ANGLE0_DEG + (LED_CCW ? 1 : -1) * 360.0 * bright / LED_COUNT + 360, 360);
   CHECK(ang < 7 || ang > 353, "follow: brightest LED at %.0f deg, ball at 0", ang);
-  CHECK(px[(bright + LED_COUNT / 2) % LED_COUNT * 3] == 0, "follow: LED opposite the ball is lit");
-  // the page can't get past the cap, whatever it sends
-  r.post("/api/led", "{\"mode\":\"solid\",\"color\":\"#ffffff\",\"brightness\":1000}");
-  r.web.ledFrame(0, px.data());
-  int top = 0;
-  for (auto v : px) top = v > top ? v : top;
-  CHECK(top <= 25 && top >= 24, "LED cap broken: brightest byte %d", top);
+  CHECK(px[(bright + LED_COUNT / 2) % LED_COUNT * 4] == 0, "follow: LED opposite the ball is lit");
   // mic: quiet room reads 0, loud reads 1, the motors' own noise reads 0 while they move
   r.web.setMicRms((float)MIC_RMS_QUIET);
   CHECK(r.web.micLevel() == 0, "quiet room reads %.2f", r.web.micLevel());
@@ -283,14 +307,22 @@ static void testLedMicSoundStatus() {
   r.run(15);
   r.web.setMicRms((float)MIC_RMS_MOTORS);
   CHECK(r.web.micLevel() > 0.1, "same noise with the motors still reads %.2f", r.web.micLevel());
-  // react: louder = brighter
-  r.post("/api/led", "{\"mode\":\"solid\",\"color\":\"#ffffff\",\"brightness\":100,\"react\":true}");
+  // light follows sound: calm and dim when quiet, energetic and brighter when loud, changing gradually
+  r.post("/api/led", "{\"mode\":\"solid\",\"brightness\":100,\"react\":true}");
+  CHECK(!strcmp(r.web.ledMode(), "sound"), "react didn't pick the sound mode: %s", r.web.ledMode());
   r.web.setMicRms((float)MIC_RMS_QUIET);
+  r.run(10);
   r.web.ledFrame(0, px.data());
-  int quiet = px[1];
+  std::vector<uint8_t> quiet(px.begin(), px.begin() + 4);
+  CHECK(quiet[2] > quiet[0], "quiet isn't calm blue: %d %d %d", quiet[0], quiet[1], quiet[2]);
   r.web.setMicRms((float)MIC_RMS_LOUD);
+  r.run(0.1);
+  CHECK(r.web.lightLevel() < 0.2, "LEDs jump with one loud reading: %.2f", r.web.lightLevel());
+  r.run(10);
   r.web.ledFrame(0, px.data());
-  CHECK(px[0] > quiet && px[0] <= 25, "react: quiet %d, loud %d", quiet, px[0]);
+  CHECK(px[0] > px[2] && px[0] > quiet[2] && top() <= capb, "loud isn't red and brighter: %d %d %d", px[0], px[1], px[2]);
+  r.post("/api/led", "{\"react\":false}");
+  CHECK(!strcmp(r.web.ledMode(), "solid"), "react off didn't restore the mode: %s", r.web.ledMode());
   CHECK(r.get("/api/mic") == 200 && strstr(r.out, "\"level\":1.000"), "mic: %s", r.out);
   r.post("/api/sound", "{\"playing\":true,\"volume\":0.6,\"layers\":{\"rain\":0.7,\"ocean\":0.4},\"sleep_min\":30}");
   CHECK(r.web.takeSoundChange() && r.web.soundPlaying(), "sound change not seen");
@@ -298,6 +330,40 @@ static void testLedMicSoundStatus() {
   CHECK(strstr(r.out, "\"layers\":{\"rain\":0.7,\"ocean\":0.4}"), "status: %s", r.out);
   CHECK(r.post("/api/nope", "{}") == 404, "unknown endpoint not 404");
   CHECK(r.post("/api/draw", "{\"pattern\":\"<script>\"}") == 400, "bad pattern accepted");
+}
+
+// Speed follows sound: quiet = slow, loud = fast, inside 5-15 RPM, changing gradually; off = the
+// page's setting.
+static void testSpeedFollowsSound() {
+  Rig r;
+  CHECK(r.post("/api/speed", "{\"rpm\":10,\"react\":true}") == 200 && r.field("speed_react") == "true", "react on: %s", r.out);
+  r.web.setMicRms((float)MIC_RMS_QUIET);
+  r.run(10);
+  CHECK(r.web.targetRpm() == MOTOR_MIN_RPM, "quiet room: %.1f RPM", r.web.targetRpm());
+  r.post("/api/draw", "{\"pattern\":\"rings\",\"detail\":5,\"loop\":true,\"smooth_after\":false}");
+  r.run(4);
+  double quiet_hi = 0;
+  for (int i = 0; i < r.web.nodes(); ++i) quiet_hi = std::fmax(quiet_hi, r.web.nodeRpm(i));
+  CHECK(quiet_hi <= MOTOR_MIN_RPM + 1e-3, "quiet plan cruises at %.2f RPM", quiet_hi);
+  // a loud room: the plan speeds up, but over seconds, never past 15 RPM
+  bool fast = false;
+  double worst = 0;
+  r.run(30, [&] {
+    if (r.web.micLevel() < 1) {
+      // the arm is moving, so keep the room clearly louder than the motors
+      r.web.setMicRms((float)MIC_RMS_LOUD);
+    }
+    if (r.web.targetRpm() > 14) fast = true;
+    worst = std::fmax(worst, std::fmax(r.max_rate[0], r.max_rate[1]));
+  });
+  CHECK(fast, "loud room never sped up: target %.1f", r.web.targetRpm());
+  CHECK(worst <= MAX_STEP_RATE * 1.02, "over 15 RPM: %.0f steps/s", worst);
+  CHECK(r.state() == "drawing", "drawing interrupted: %s", r.out);
+  // off: back to the page's 10 RPM
+  r.post("/api/speed", "{\"react\":false}");
+  CHECK(r.web.targetRpm() == 10, "react off: %.1f RPM", r.web.targetRpm());
+  CHECK(r.post("/api/speed", "{}") == 400, "empty speed accepted");
+  CHECK(!r.errors() && !r.leaked(), "ERR or leaked reply on USB");
 }
 
 // Nothing moves before calibration; jogs and CAL get it there.
@@ -434,6 +500,7 @@ int main() {
   testMoveHomeSmooth();
   testEstopRespected();
   testLedMicSoundStatus();
+  testSpeedFollowsSound();
   printf("%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;
 }

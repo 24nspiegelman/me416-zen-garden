@@ -1,9 +1,9 @@
 // config.h: every hardware number for the zen garden arm firmware.
 //
 // Hardware (team spec "Robotic Zen Garden: Hardware and Software Integration"):
-//   ESP32-S3 Super Mini; two NEMA 17 on DRV8825 drivers at 1/16 step (M0, M1 = GND, M2 = 3V3);
-//   a belt-driven two-link arm, links nominally 6 in; 5 V addressable LED strip (NeoPixel,
-//   GRB 800 kHz); 16×2 I2C LCD (PCF8574 backpack, 0x27); INMP441 I2S microphone (L/R = GND).
+//   ESP32-S3 Super Mini; two NEMA 17 on DRV8825 drivers at 1/16 step (M0, M1 = GND, M2 = 3V3;
+//   RESET, SLEEP = 3V3; ENABLE = GND, so the motors always hold); a belt-driven two-link arm,
+//   links nominally 6 in; 5 V addressable RGBW LED strip (NeoPixel, NEO_GRBW + NEO_KHZ800); 16×2 I2C LCD (PCF8574 backpack, 0x27); INMP441 I2S microphone (L/R = GND).
 //   12 V to the drivers, a buck to 5 V for the ESP32, LEDs and LCD, one common ground.
 //
 // The GPIO assignments below were tested together on the real hardware: keep them.
@@ -30,13 +30,14 @@
 #define PIN_DIR_A           5    // motor 1 DIR
 #define PIN_STEP_B          6    // motor 2 (elbow) STEP
 #define PIN_DIR_B           7    // motor 2 DIR
-#define PIN_LED             8    // LED strip data (through 470 Ω)
+#define PIN_LED             8    // RGBW LED strip data (through 470 Ω)
 #define PIN_LCD_SDA         9    // LCD I2C data
 #define PIN_LCD_SCL        10    // LCD I2C clock
 #define PIN_MIC_SD         11    // INMP441 SD (data, mic -> S3)
 #define PIN_MIC_SCK        12    // INMP441 SCK (bit clock)
 #define PIN_MIC_WS         13    // INMP441 WS (word select)
-#define PIN_ENABLE         -1    // driver EN: not wired (drivers always on). A GPIO here = EN, active LOW.
+#define PIN_ENABLE         -1    // driver EN is tied to GND (always on; STOP halts STEP pulses but the
+                                 //   motors keep holding). A GPIO here = EN, active LOW.
 #define PIN_HOME_SWITCH    -1    // -1 = no θ1 home switch (manual calibration instead)
 #define PIN_SERVO          -1    // ELBOW_DRIVE 0 only
 
@@ -108,7 +109,7 @@
 #define WEB_DRAW_WHEN_OFFLINE 0     // 0: a lost connection pauses drawings too; 1: drawings carry on
                                     //   (manual moves and jogs always stop)
 
-// LED strip around the inside edge of the sand.
+// RGBW LED strip around the inside edge of the sand (32 bits per LED, G R B W).
 #define LED_COUNT          300      // PLACEHOLDER: upper estimate, real count unknown
 #define LED_MAX_LEVEL     (25.0 / 255.0)   // brightness cap (strip.setBrightness(25), ~10%): the page can't exceed it
 #define LED_ANGLE0_DEG       0.0    // angle of LED 0, counterclockwise from +x seen from above (PLACEHOLDER)

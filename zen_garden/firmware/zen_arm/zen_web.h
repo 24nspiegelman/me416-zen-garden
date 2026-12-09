@@ -65,9 +65,17 @@ class ZenWeb {
   // Smoothed RMS from the mic (already 0.7/0.3 smoothed by the sketch); maps it to a 0..1 level.
   void setMicRms(float rms);
   float micLevel() const { return mic_; }
+  float lightLevel() const { return light_lvl_; }   // mic level slowed down for the LEDs (~1.5 s)
+  float speedLevel() const { return speed_lvl_; }   // mic level slowed down for the motors (~4 s)
 
-  // The LED strip for this moment: led_count * 3 bytes, R G B, already scaled and capped.
-  void ledFrame(uint32_t now_ms, uint8_t* rgb) const;
+  // Motor speed (faster motor, RPM) new plans use: the page's setting, or, with "speed follows
+  // sound" on, 5 RPM in a quiet room up to 15 RPM in a loud one.
+  double targetRpm() const;
+
+  // The LED strip for this moment: led_count * 4 bytes, R G B W (RGBW strip), already scaled and
+  // capped. Pure white goes on the W channel.
+  void ledFrame(uint32_t now_ms, uint8_t* rgbw) const;
+  const char* ledMode() const { return led_mode_; }
 
   // The LCD's two rows, 16 characters each plus a terminator. ip may be null.
   void lcdLines(uint32_t now_ms, const char* ip, char* row0, char* row1) const;
@@ -161,11 +169,19 @@ class ZenWeb {
 
   char error_[72] = "";
 
-  // LED: white by default, capped at led_max_level whatever the page asks
-  char led_mode_[10] = "solid";
+  // LED: rainbow by default (white for solid), capped at led_max_level whatever the page asks
+  char led_mode_[10] = "rainbow";   // as the team's tested firmware
   uint8_t led_r_ = 0xff, led_g_ = 0xff, led_b_ = 0xff;
   int led_bright_ = 100;       // percent of the cap
-  bool led_react_ = false;     // brightness and colour follow the room's sound
+  char led_prev_[10] = "solid"; // mode to go back to when "light follows sound" is turned off
+  uint32_t led_cycle_ms_ = 16000;   // rainbow: one full turn of the colour wheel
+
+  // sound-responsive behaviour
+  bool react_speed_ = false;   // motor speed follows the room's sound
+  float light_lvl_ = 0, speed_lvl_ = 0;
+  double plan_rpm_ = 0;        // RPM the current plan cruises at
+  uint32_t last_tick_ms_ = 0, last_react_ms_ = 0;
+  bool ticked_ = false;
 
   // sound (stored and reported; the speaker output is up to the sketch)
   bool sound_playing_ = false;
